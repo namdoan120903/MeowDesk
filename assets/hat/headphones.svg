@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="222" height="124" viewBox="-26 -12 222 124">
+<path fill="#ffadc2" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M56 20 Q60 6 70 10 Q73 14 71 19 Z"/>
+<path fill="none" stroke="#201e26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M56 20 Q60 6 70 10 Q73 14 71 19 Z"/>
+<path fill="#ffadc2" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M120 20 Q116 6 106 10 Q103 14 105 19 Z"/>
+<path fill="none" stroke="#201e26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M120 20 Q116 6 106 10 Q103 14 105 19 Z"/>
+<path fill="#fff0f4" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M60 18 Q62 10.5 68 12.5 L69 17.5 Z"/>
+<path fill="#fff0f4" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M116 18 Q114 10.5 108 12.5 L107 17.5 Z"/>
+<path fill="#fff1e8" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M30 43 C32 10 144 10 146 43 L140 44 C138 18 38 18 36 44 Z"/>
+<defs><clipPath id="c1"><path transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M30 43 C32 10 144 10 146 43 L140 44 C138 18 38 18 36 44 Z"/></clipPath></defs>
+<g clip-path="url(#c1)"><path fill="#ff9cb5" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M32 39 C36 16 140 16 144 39 L144 45 H32 Z"/></g>
+<g clip-path="url(#c1)"><path fill="#ffffff" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M45 21 Q88 11 131 21 L130 18 Q88 8 46 18 Z"/></g>
+<path fill="none" stroke="#201e26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M30 43 C32 10 144 10 146 43 L140 44 C138 18 38 18 36 44 Z"/>
+<path fill="#ffadc2" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M22 47 C21 37 31 35 35 41 L36 55 C32 61 23 58 22 47 Z"/>
+<defs><clipPath id="c2"><path transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M22 47 C21 37 31 35 35 41 L36 55 C32 61 23 58 22 47 Z"/></clipPath></defs>
+<g clip-path="url(#c2)"><path fill="#e07b97" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M28 35h10v26h-10Z"/></g>
+<g clip-path="url(#c2)"><path fill="#ffdce6" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M28.6753 44.1712A2.2 4.5 -8.5944 0 1 24.3247 44.8288A2.2 4.5 -8.5944 0 1 28.6753 44.1712"/></g>
+<path fill="none" stroke="#201e26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M22 47 C21 37 31 35 35 41 L36 55 C32 61 23 58 22 47 Z"/>
+<path fill="#ffadc2" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M154 47 C155 37 145 35 141 41 L140 55 C144 61 153 58 154 47 Z"/>
+<defs><clipPath id="c3"><path transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M154 47 C155 37 145 35 141 41 L140 55 C144 61 153 58 154 47 Z"/></clipPath></defs>
+<g clip-path="url(#c3)"><path fill="#e07b97" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M140 35h10v26h-10Z"/></g>
+<g clip-path="url(#c3)"><path fill="#ffdce6" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M151.6753 44.8288A2.2 4.5 8.5944 0 1 147.3247 44.1712A2.2 4.5 8.5944 0 1 151.6753 44.8288"/></g>
+<path fill="none" stroke="#201e26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform="translate(88 21) scale(1 1) translate(-88 -18)" d="M154 47 C155 37 145 35 141 41 L140 55 C144 61 153 58 154 47 Z"/>
+</svg>

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="222" height="124" viewBox="-26 -12 222 124">
+<path fill="#fff9ec" opacity="1" transform="translate(88 20.2) scale(1.08 1.08) translate(-88 -18)" d="M71 12C62 11.4 60 3 67.8 0.5C69.5 -4.8 77.2 -5 80.8 -2.2C84.8 -7 93.8 -6.8 97 -1.8C102.5 -4 109 -1.5 109 3.6C115 5.8 113 12.2 104.5 12.2Q88 9.4 71 12Z"/>
+<defs><clipPath id="c1"><path transform="translate(88 20.2) scale(1.08 1.08) translate(-88 -18)" d="M71 12C62 11.4 60 3 67.8 0.5C69.5 -4.8 77.2 -5 80.8 -2.2C84.8 -7 93.8 -6.8 97 -1.8C102.5 -4 109 -1.5 109 3.6C115 5.8 113 12.2 104.5 12.2Q88 9.4 71 12Z"/></clipPath></defs>
+<g clip-path="url(#c1)"><path fill="#e0d3be" opacity="1" transform="translate(88 20.2) scale(1.08 1.08) translate(-88 -18)" d="M62 9.8C74 11.5 97 10.6 105.5 3.6C108.5 0.8 108 -3 115 0V14H62Z"/></g>
+<g clip-path="url(#c1)"><path fill="#ffffff" opacity="1" transform="translate(88 20.2) scale(1.08 1.08) translate(-88 -18)" d="M91.7124 -3.5656A7.8 3 -8.5944 0 1 76.2876 -1.2344A7.8 3 -8.5944 0 1 91.7124 -3.5656"/></g>
+<path fill="none" stroke="#201e26" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform="translate(88 20.2) scale(1.08 1.08) translate(-88 -18)" d="M71 12C62 11.4 60 3 67.8 0.5C69.5 -4.8 77.2 -5 80.8 -2.2C84.8 -7 93.8 -6.8 97 -1.8C102.5 -4 109 -1.5 109 3.6C115 5.8 113 12.2 104.5 12.2Q88 9.4 71 12Z"/>
+<path fill="none" stroke="#b8a892" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform="translate(88 20.2) scale(1.08 1.08) translate(-88 -18)" d="M76.5 10.2Q75.2 5.4 78.8 2.2M89.2 9.6Q89.5 4.6 88.2 1.8M100.5 10.2Q101.8 5.4 98.5 2.8"/>
+<path fill="#f5ecd9" opacity="1" transform="translate(88 20.2) scale(1.08 1.08) translate(-88 -18)" d="M71 11Q88 8.4 105 11V19.2Q88 16.8 71 19.2Z"/>
+<defs><clipPath id="c2"><path transform="translate(88 20.2) scale(1.08 1.08) translate(-88 -18)" d="M71 11Q88 8.4 105 11V19.2Q88 16.8 71 19.2Z"/></clipPath></defs>
+<g clip-path="url(#c2)"><path fill="#d6c8b2" opacity="1" transform="translate(88 20.2) scale(1.08 1.08) translate(-88 -18)" d="M96.5 9H106V20H95Z"/></g>
+<g clip-path="url(#c2)"><path fill="#ffffff" opacity="1" transform="translate(88 20.2) scale(1.08 1.08) translate(-88 -18)" d="M72.5 12Q84 10.4 94 11.4V13.2Q84 12.2 72.5 13.6Z"/></g>
+<path fill="none" stroke="#201e26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform="translate(88 20.2) scale(1.08 1.08) translate(-88 -18)" d="M71 11Q88 8.4 105 11V19.2Q88 16.8 71 19.2Z"/>
+</svg>

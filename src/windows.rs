@@ -1,0 +1,972 @@
+use meodesk::motion::{Controls, Motion, View};
+use meodesk::{
+    art::{Painter, Pose},
+    domain::{catalog::cats, engine::CompanionEngine, types::*},
+    platform::{self, layout, InputSensor, PlatformInputHook},
+    storage::AtomicJsonStore,
+    ui_panel::{PanelAction, UiPanel},
+};
+use std::{
+    io,
+    mem::{size_of, zeroed},
+    ptr::{null, null_mut},
+    time::Instant,
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Graphics::{Dwm::DwmFlush, Gdi::*},
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{
+        HiDpi::*,
+        Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
+        Shell::*,
+        WindowsAndMessaging::*,
+    },
+};
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+unsafe fn refresh_period() -> f32 {
+    let dc = GetDC(null_mut());
+    if dc.is_null() {
+        return 1. / 60.;
+    }
+    let hz = GetDeviceCaps(dc, VREFRESH as i32);
+    ReleaseDC(null_mut(), dc);
+    if hz > 1 {
+        1. / hz as f32
+    } else {
+        1. / 60.
+    }
+}
+fn date() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+const TRAY: u32 = WM_APP + 1;
+const DISMISS: u32 = WM_APP + 3;
+const MENU: u32 = WM_APP + 2;
+unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        WM_CLOSE => {
+            PostQuitMessage(0);
+            0
+        }
+        WM_RBUTTONUP => {
+            PostMessageW(h, MENU, 0, 0);
+            0
+        }
+        TRAY => {
+            if l as u32 == WM_RBUTTONUP {
+                PostMessageW(h, MENU, 1, 0);
+            }
+            0
+        }
+        _ => DefWindowProcW(h, m, w, l),
+    }
+}
+// Keep one top-down DIB per window and reuse it until the scale changes.
+struct Surface {
+    dc: HDC,
+    bmp: HBITMAP,
+    old: HGDIOBJ,
+    dst: *mut std::ffi::c_void,
+}
+impl Surface {
+    unsafe fn new(pixels: &resvg::tiny_skia::Pixmap) -> io::Result<Self> {
+        let size = SIZE {
+            cx: pixels.width() as i32,
+            cy: pixels.height() as i32,
+        };
+        let mut info: BITMAPINFO = zeroed();
+        info.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = size.cx;
+        info.bmiHeader.biHeight = -size.cy;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let mut dst = null_mut();
+        let bmp = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut dst, null_mut(), 0);
+        if bmp.is_null() {
+            DeleteDC(dc);
+            return Err(io::Error::last_os_error());
+        }
+
+        let old = SelectObject(dc, bmp);
+        if old.is_null() {
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { dc, bmp, old, dst })
+    }
+}
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            DeleteObject(self.bmp);
+            DeleteDC(self.dc);
+        }
+    }
+}
+struct Pet {
+    motion: Motion,
+    surface: Surface,
+    h: HWND,
+    id: String,
+    art: Painter,
+    last: Option<Pose>,
+    pos: POINT,
+}
+impl Drop for Pet {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.h);
+        }
+    }
+}
+impl Pet {
+    unsafe fn create(
+        id: String,
+        pos: POINT,
+        scale: (i32, i32),
+        motion: Motion,
+    ) -> io::Result<Self> {
+        let name = wide("MeoDeskNative");
+        let art = Painter::window(scale.0 as u32, scale.1 as u32);
+        let surface = Surface::new(&art.pixels)?;
+        let h = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            name.as_ptr(),
+            name.as_ptr(),
+            WS_POPUP,
+            pos.x,
+            pos.y,
+            1,
+            1,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        if h.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            motion,
+            h,
+            id,
+            art,
+            surface,
+            pos,
+            last: None,
+        })
+    }
+    unsafe fn paint(&mut self, pose: Pose, settings: &UserSettings) -> io::Result<()> {
+        if self.last == Some(pose) {
+            return Ok(());
+        }
+        self.art.draw_with_desk(
+            &self.id,
+            settings
+                .cat_outfits
+                .get(&self.id)
+                .unwrap_or(&Default::default()),
+            pose,
+            settings.desk_skin.as_deref(),
+        );
+        let p = &self.art.pixels;
+        let size = SIZE {
+            cx: p.width() as i32,
+            cy: p.height() as i32,
+        };
+        let surface = &self.surface;
+        let dst = surface.dst;
+        let dc = surface.dc;
+        // Both formats use premultiplied alpha. Windows expects BGRA.
+        for (out, c) in std::slice::from_raw_parts_mut(dst.cast::<[u8; 4]>(), p.pixels().len())
+            .iter_mut()
+            .zip(p.pixels())
+        {
+            *out = [c.blue(), c.green(), c.red(), c.alpha()];
+        }
+
+        let blend = BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: 1,
+        };
+        let ok = UpdateLayeredWindow(
+            self.h,
+            null_mut(),
+            &self.pos,
+            &size,
+            dc,
+            &POINT { x: 0, y: 0 },
+            0,
+            &blend,
+            ULW_ALPHA,
+        );
+        let err = io::Error::last_os_error();
+
+        if ok == 0 {
+            return Err(err);
+        }
+        if self.last.is_none() {
+            ShowWindow(self.h, SW_SHOWNOACTIVATE);
+        }
+        self.last = Some(pose);
+        Ok(())
+    }
+}
+unsafe fn entry(menu: HMENU, id: usize, label: &str, checked: bool) {
+    AppendMenuW(
+        menu,
+        if checked { MF_CHECKED } else { MF_STRING },
+        id,
+        wide(label).as_ptr(),
+    );
+}
+struct Panel {
+    h: HWND,
+    surface: Surface,
+    ui: UiPanel,
+    pos: POINT,
+    visible: bool,
+    hidden_since: Option<Instant>,
+}
+impl Drop for Panel {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.h);
+        }
+    }
+}
+impl Panel {
+    unsafe fn create() -> io::Result<Self> {
+        let dpi = GetDpiForSystem() as f32 / 96.0;
+        let ui = UiPanel::new(dpi);
+        let surface = Surface::new(&ui.pixels)?;
+        let h = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            wide("MeoDeskPanel").as_ptr(),
+            wide("MeoDesk · Settings").as_ptr(),
+            WS_POPUP,
+            -32000,
+            -32000,
+            ui.pixels.width() as i32,
+            ui.pixels.height() as i32,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        if h.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            h,
+            surface,
+            ui,
+            pos: POINT { x: -32000, y: -32000 },
+            visible: false,
+            hidden_since: None,
+        })
+    }
+
+    unsafe fn paint(&mut self, engine: &CompanionEngine) -> io::Result<()> {
+        let snap = engine.snapshot();
+        self.ui.render(&snap);
+        let p = &self.ui.pixels;
+        let size = SIZE {
+            cx: p.width() as i32,
+            cy: p.height() as i32,
+        };
+        for (out, c) in std::slice::from_raw_parts_mut(
+            self.surface.dst.cast::<[u8; 4]>(),
+            p.pixels().len(),
+        )
+        .iter_mut()
+        .zip(p.pixels())
+        {
+            *out = [c.blue(), c.green(), c.red(), c.alpha()];
+        }
+        let blend = BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: 1,
+        };
+        let ok = UpdateLayeredWindow(
+            self.h,
+            null_mut(),
+            &self.pos,
+            &size,
+            self.surface.dc,
+            &POINT { x: 0, y: 0 },
+            0,
+            &blend,
+            ULW_ALPHA,
+        );
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    unsafe fn show(
+        &mut self,
+        anchor_idx: usize,
+        pets: &[Pet],
+        area: platform::Rect,
+        engine: &CompanionEngine,
+    ) -> io::Result<()> {
+        let dpi = GetDpiForSystem() as f32 / 96.0;
+        if (dpi - self.ui.dpi()).abs() > 0.01 {
+            self.ui.set_dpi(dpi);
+            self.surface = Surface::new(&self.ui.pixels)?;
+        }
+        let w = self.ui.pixels.width() as i32;
+        let h = self.ui.pixels.height() as i32;
+        let idx = anchor_idx.min(pets.len().saturating_sub(1));
+        let anchor = pets[idx].rect();
+        let others: Vec<_> = pets
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != idx)
+            .map(|(_, p)| p.rect())
+            .collect();
+        let (x, y) = layout::panel_origin(anchor, area, w, h, &others);
+        self.pos = POINT { x, y };
+        self.ui.mark_dirty();
+        self.paint(engine)?;
+        self.visible = true;
+        self.hidden_since = None;
+        ShowWindow(self.h, SW_SHOW);
+        SetForegroundWindow(self.h);
+        Ok(())
+    }
+
+    unsafe fn hide(&mut self) {
+        if self.visible {
+            self.visible = false;
+            self.hidden_since = Some(Instant::now());
+            self.ui.on_pointer_leave();
+            ShowWindow(self.h, SW_HIDE);
+        }
+    }
+}
+unsafe extern "system" fn panel_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_CLOSE || m == WM_ACTIVATE && (w & 65535) == 0 {
+        PostMessageW(h, DISMISS, 0, 0);
+        return 0;
+    }
+    DefWindowProcW(h, m, w, l)
+}
+impl Pet {
+    fn rect(&self) -> platform::Rect {
+        platform::Rect::new(
+            self.pos.x,
+            self.pos.y,
+            self.pos.x + self.art.pixels.width() as i32,
+            self.pos.y + self.art.pixels.height() as i32,
+        )
+    }
+}
+unsafe fn tray_menu(pet: &Pet, s: &UserSettings) -> i32 {
+    let root = CreatePopupMenu();
+    entry(root, 1, "Open MeoDesk Panel", false);
+    entry(root, 2, "Reset Cat Position", false);
+    AppendMenuW(root, MF_SEPARATOR, 0, null());
+    entry(root, 3, "Click-Through Mode", s.ghost_lock);
+    entry(
+        root,
+        4,
+        "App Usage Tracking",
+        s.smart_focus_consent == SmartFocusConsent::Granted,
+    );
+    entry(root, 5, "Sound Effects", s.sound_enabled);
+    entry(root, 6, "Switch Corner", false);
+    AppendMenuW(root, MF_SEPARATOR, 0, null());
+    entry(root, 9, "Quit MeoDesk", false);
+    let mut pt = zeroed();
+    GetCursorPos(&mut pt);
+    SetForegroundWindow(pet.h);
+    let id = TrackPopupMenu(
+        root,
+        TPM_RETURNCMD | TPM_RIGHTBUTTON,
+        pt.x,
+        pt.y,
+        0,
+        pet.h,
+        null(),
+    );
+    DestroyMenu(root);
+    PostMessageW(pet.h, WM_NULL, 0, 0);
+    id
+}
+
+fn save(store: &AtomicJsonStore, e: &CompanionEngine) -> io::Result<()> {
+    store.save_profile_atomic(e.profile())?;
+    store.save_day_stats_atomic(e.today())
+}
+pub unsafe fn run() -> io::Result<()> {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    let name = wide("MeoDeskNative");
+    let class = WNDCLASSW {
+        lpfnWndProc: Some(proc),
+        hInstance: GetModuleHandleW(null()),
+        hCursor: LoadCursorW(null_mut(), IDC_HAND),
+        lpszClassName: name.as_ptr(),
+        ..zeroed()
+    };
+    if RegisterClassW(&class) == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let panel_name = wide("MeoDeskPanel");
+    let panel_class = WNDCLASSW {
+        lpfnWndProc: Some(panel_proc),
+        hInstance: GetModuleHandleW(null()),
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+        lpszClassName: panel_name.as_ptr(),
+        ..zeroed()
+    };
+    if RegisterClassW(&panel_class) == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut panel: Option<Panel> = None;
+    let mut ignore_until = 0;
+    let mut last_click = 0;
+    let base = platform::data_dir()?;
+    let store = AtomicJsonStore::new(base)?;
+    let mut profile = store.load_or_default_profile();
+    let all = cats();
+    let active = &mut profile.settings.active_cats;
+    active.retain(|id| all.iter().any(|c| c.id == *id));
+    active.truncate(4);
+    if active.is_empty() {
+        active.push(all[0].id.clone())
+    }
+    profile.equip_mode = EquipMode::Pinned(active[0].clone());
+    let mut engine =
+        CompanionEngine::new(profile, store.load_or_default_today(&date()), all.clone());
+    let mut positions: std::collections::BTreeMap<String, (i32, i32)> =
+        std::fs::read(store.base_dir().join("positions.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+    let (tx, rx) = std::sync::mpsc::sync_channel(128);
+    let input = PlatformInputHook::start(tx);
+    let start = Instant::now();
+    let mut tick = 0;
+    let mut controls = Controls::default();
+    controls.cursor = input.cursor_pos();
+    let mut last_sound = 0;
+    let mut level = engine.snapshot().level;
+    let mut animations: i32 = 1;
+    SystemParametersInfoW(
+        SPI_GETCLIENTAREAANIMATION,
+        0,
+        (&mut animations as *mut i32).cast(),
+        0,
+    );
+    let mut mood = CatMood::ChillVibing;
+    let mut area = platform::Rect::new(0, 0, 1024, 768);
+    let mut moved = false;
+    let mut rects: Vec<(String, platform::Rect)> = Vec::with_capacity(4);
+    let mut buddies = Vec::new();
+    let mut drag = None;
+    let mut pets: Vec<Pet> = vec![];
+    let mut tray: NOTIFYICONDATAW = zeroed();
+    tray.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+    tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    tray.uCallbackMessage = TRAY;
+    tray.uID = 1;
+    let png = include_bytes!("../assets/tray.png");
+    tray.hIcon = CreateIconFromResourceEx(
+        png.as_ptr(),
+        png.len() as u32,
+        1,
+        0x30000,
+        0,
+        0,
+        LR_DEFAULTSIZE,
+    );
+    if tray.hIcon.is_null() {
+        tray.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+    }
+    let tip = wide("MeoDesk · Right-click to open settings");
+    tray.szTip[..tip.len()].copy_from_slice(&tip);
+    let mut reset = true;
+    // Use the display period for the first step after input wakes a settled cat.
+    let mut period = refresh_period();
+    let mut previous = None;
+    let mut synced = false;
+    'app: loop {
+        if reset {
+            Shell_NotifyIconW(NIM_DELETE, &tray);
+            pets.clear();
+            drag = None;
+            let s = &engine.profile().settings;
+            area =
+                platform::query_primary_work_area().unwrap_or(platform::Rect::new(0, 0, 1024, 768));
+            let dpi = GetDpiForSystem() as f32 / 96.;
+            let w = ((148. * s.scale).round() * dpi).round() as i32;
+            let h = ((84. * s.scale).round() * dpi).round() as i32;
+            let scale = (w, h);
+            let (mx, my) = positions
+                .get(&s.active_cats[0])
+                .copied()
+                .unwrap_or_else(|| layout::compute_overlay_origin(area, (w, h), s.corner, 12));
+            for (i, id) in s.active_cats.iter().enumerate() {
+                let (x, y) = positions.get(id).copied().unwrap_or((
+                    if mx - i as i32 * (w + 8) >= area.left {
+                        mx - i as i32 * (w + 8)
+                    } else {
+                        mx + i as i32 * (w + 8)
+                    },
+                    my,
+                ));
+                let pos = POINT {
+                    x: x.clamp(area.left, (area.right - w).max(area.left)),
+                    y: y.clamp(area.top, (area.bottom - h).max(area.top)),
+                };
+                let now = start.elapsed().as_millis() as u64;
+                let motion = Motion::new(
+                    id,
+                    s.cat_outfits.get(id).and_then(|o| o.hat.as_deref()),
+                    chrono::Local::now().timestamp_micros() as u64 + i as u64,
+                    now,
+                );
+                pets.push(Pet::create(id.clone(), pos, scale, motion)?);
+            }
+            tray.hWnd = pets[0].h;
+            if Shell_NotifyIconW(NIM_ADD, &tray) != 0 && s.ghost_lock {
+                for p in &pets {
+                    SetWindowLongW(
+                        p.h,
+                        GWL_EXSTYLE,
+                        GetWindowLongW(p.h, GWL_EXSTYLE) | WS_EX_TRANSPARENT as i32,
+                    );
+                }
+            }
+            reset = false;
+        }
+        let mut open_anchor: Option<usize> = None;
+        let mut pending_action = PanelAction::None;
+        let mut msg: MSG = zeroed();
+        while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+            if msg.message == WM_DISPLAYCHANGE {
+                period = refresh_period();
+                previous = None;
+            }
+            if msg.message == WM_QUIT {
+                break 'app;
+            }
+            if let Some(v) = &mut panel {
+                if msg.hwnd == v.h {
+                    match msg.message {
+                        DISMISS => {
+                            if v.visible {
+                                v.hide();
+                                ignore_until = start.elapsed().as_millis() + 180;
+                            }
+                            continue;
+                        }
+                        WM_MOUSEMOVE => {
+                            let lx = (msg.lParam & 0xFFFF) as i16 as f32 / v.ui.dpi();
+                            let ly = ((msg.lParam >> 16) & 0xFFFF) as i16 as f32 / v.ui.dpi();
+                            if v.ui.on_pointer_move(lx, ly) {
+                                let _ = v.paint(&engine);
+                            }
+                            continue;
+                        }
+                        WM_LBUTTONUP => {
+                            let lx = (msg.lParam & 0xFFFF) as i16 as f32 / v.ui.dpi();
+                            let ly = ((msg.lParam >> 16) & 0xFFFF) as i16 as f32 / v.ui.dpi();
+                            pending_action = v.ui.on_click(lx, ly, &engine.snapshot());
+                            if matches!(pending_action, PanelAction::None) && v.ui.is_dirty() {
+                                let _ = v.paint(&engine);
+                            }
+                            continue;
+                        }
+                        WM_MOUSEWHEEL => {
+                            let delta = ((msg.wParam >> 16) as i16) as f32 / 120.0 * 36.0;
+                            if v.ui.on_scroll(delta) {
+                                let _ = v.paint(&engine);
+                            }
+                            continue;
+                        }
+                        WM_KEYDOWN => {
+                            if msg.wParam == 0x1B {
+                                v.hide();
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if let Some(i) = pets.iter().position(|p| p.h == msg.hwnd) {
+                let p = &mut pets[i];
+                match msg.message {
+                    MENU => {
+                        if msg.wParam == 0 {
+                            open_anchor = Some(i);
+                            continue;
+                        }
+                        let mut s = engine.profile().settings.clone();
+                        let cmd = tray_menu(p, &s);
+                        match cmd {
+                            1 => {
+                                if panel.as_ref().is_some_and(|v| v.visible) {
+                                    if let Some(v) = &mut panel {
+                                        v.hide();
+                                    }
+                                } else {
+                                    open_anchor = Some(0);
+                                    if s.ghost_lock {
+                                        s.ghost_lock = false;
+                                        reset = true;
+                                    }
+                                }
+                            }
+                            2 => {
+                                positions.clear();
+                                reset = true
+                            }
+                            3 => {
+                                s.ghost_lock = !s.ghost_lock;
+                                if let Some(v) = &mut panel {
+                                    v.hide();
+                                }
+                                reset = true
+                            }
+                            4 => {
+                                s.smart_focus_consent =
+                                    if s.smart_focus_consent == SmartFocusConsent::Granted {
+                                        SmartFocusConsent::Denied
+                                    } else {
+                                        SmartFocusConsent::Granted
+                                    }
+                            }
+                            5 => s.sound_enabled = !s.sound_enabled,
+                            6 => {
+                                s.corner = if s.corner == CornerAnchor::BottomLeft {
+                                    CornerAnchor::BottomRight
+                                } else {
+                                    CornerAnchor::BottomLeft
+                                };
+                                positions.clear();
+                                reset = true
+                            }
+                            9 => break 'app,
+                            _ => continue,
+                        }
+                        engine.update_settings(s);
+                        save(&store, &engine)?;
+                    }
+                    WM_LBUTTONDOWN => {
+                        let (x, y) = input.cursor_pos();
+                        drag = Some((i, x - p.pos.x, y - p.pos.y));
+                        SetCapture(p.h);
+                    }
+                    WM_LBUTTONUP => {
+                        ReleaseCapture();
+                        drag = None;
+                    }
+                    WM_MOUSEMOVE => {
+                        if let Some((idx, dx, dy)) = drag {
+                            if idx == i {
+                                let (x, y) = input.cursor_pos();
+                                p.pos = POINT {
+                                    x: x - dx,
+                                    y: y - dy,
+                                };
+                                SetWindowPos(
+                                    p.h,
+                                    null_mut(),
+                                    p.pos.x,
+                                    p.pos.y,
+                                    0,
+                                    0,
+                                    SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                                );
+                                positions.insert(p.id.clone(), (p.pos.x, p.pos.y));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let (seq, x, y) = input.last_right_click();
+        if seq != last_click {
+            last_click = seq;
+            if engine.profile().settings.ghost_lock {
+                if let Some(idx) = pets.iter().position(|p| p.rect().contains(x, y)) {
+                    open_anchor = Some(idx);
+                }
+            }
+        }
+        if let Some(anchor_idx) = open_anchor {
+            if panel.as_ref().is_some_and(|v| v.visible) {
+                if let Some(v) = &mut panel {
+                    v.hide();
+                }
+            } else if start.elapsed().as_millis() >= ignore_until {
+                if panel.is_none() {
+                    match Panel::create() {
+                        Ok(v) => panel = Some(v),
+                        Err(e) => {
+                            MessageBoxW(
+                                null_mut(),
+                                wide(&e.to_string()).as_ptr(),
+                                wide("MeoDesk").as_ptr(),
+                                MB_ICONERROR,
+                            );
+                        }
+                    }
+                }
+                if let Some(v) = &mut panel {
+                    let _ = v.show(anchor_idx, &pets, area, &engine);
+                }
+            }
+        }
+        let settings_update = match pending_action {
+            PanelAction::None => None,
+            PanelAction::Close => {
+                if let Some(v) = &mut panel {
+                    v.hide();
+                }
+                None
+            }
+            PanelAction::AlignCats => {
+                let main = pets[0].rect();
+                let xs = layout::aligned_positions(main, area, pets.len() - 1);
+                for (pet, x) in pets.iter_mut().zip(xs) {
+                    pet.pos = POINT { x, y: main.top };
+                    positions.insert(pet.id.clone(), (x, main.top));
+                    SetWindowPos(
+                        pet.h,
+                        null_mut(),
+                        x,
+                        main.top,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                    );
+                }
+                None
+            }
+            PanelAction::UpdateSettings(s) => Some((s, None)),
+            PanelAction::UpdateCats(s, m) => Some((s, Some(m))),
+        };
+        if let Some((s, equip_mode)) = settings_update {
+            let valid = !s.active_cats.is_empty()
+                && s.active_cats.len() <= 4
+                && s.active_cats
+                    .iter()
+                    .all(|id| all.iter().any(|cat| &cat.id == id))
+                && (1.0..=1.5).contains(&s.scale);
+            if valid {
+                let prev = &engine.profile().settings;
+                if prev.auto_start != s.auto_start {
+                    platform::set_auto_start(s.auto_start);
+                }
+                if prev.corner != s.corner {
+                    positions.clear();
+                }
+                let hide_after = s.ghost_lock;
+                reset = reset
+                    || prev.active_cats != s.active_cats
+                    || prev.scale != s.scale
+                    || prev.ghost_lock != s.ghost_lock
+                    || prev.corner != s.corner;
+                if !reset {
+                    for pet in &mut pets {
+                        let outfit = s.cat_outfits.get(&pet.id);
+                        if prev.cat_outfits.get(&pet.id) != outfit
+                            || prev.desk_skin != s.desk_skin
+                        {
+                            pet.motion.set_hat(outfit.and_then(|o| o.hat.as_deref()));
+                            pet.last = None;
+                        }
+                    }
+                }
+                engine.update_settings(s);
+                if let Some(mode) = equip_mode {
+                    engine.set_equip_mode(mode);
+                }
+                save(&store, &engine)?;
+                if let Some(v) = &mut panel {
+                    if hide_after {
+                        v.hide();
+                    } else if v.visible {
+                        v.ui.mark_dirty();
+                        let _ = v.paint(&engine);
+                    }
+                }
+            }
+        }
+        if reset {
+            continue 'app;
+        }
+
+        let now = start.elapsed().as_millis() as u64;
+        input.acknowledge();
+        let point = input.cursor_pos();
+        if point != controls.cursor {
+            controls.pointer(point, area, now);
+            moved = true;
+        }
+        for event in rx.try_iter() {
+            if engine.profile().settings.sound_enabled
+                && now - last_sound >= 55
+                && !matches!(
+                    event,
+                    platform::TapKind::LeftPawUp | platform::TapKind::RightPawUp
+                )
+            {
+                crate::sfx::play(Some(event));
+                last_sound = now;
+            }
+            controls.event(event, now)
+        }
+        controls.settle(now);
+        if now >= tick + 1000 {
+            let s = &engine.profile().settings;
+            let sample =
+                platform::sample_foreground_app(s.smart_focus_consent, s.browser_keyword_nudge);
+            let (snap, events) = engine.tick_with_app(
+                &date(),
+                input.drain_delta(),
+                sample.as_ref().map(|a| a.0),
+                sample.as_ref().and_then(|a| a.1.as_deref()),
+            );
+            if snap.level > level && snap.settings.sound_enabled {
+                crate::sfx::play(None)
+            }
+            level = snap.level;
+            mood = snap.mood;
+            for ev in events {
+                if let DomainEvent::DailyRollover { completed_day } = ev {
+                    store.save_day_stats_atomic(&completed_day)?
+                }
+            }
+            if now / 60000 != tick / 60000 {
+                save(&store, &engine)?
+            }
+            tick = now;
+            if let Some(v) = &mut panel {
+                if v.visible {
+                    v.ui.mark_dirty();
+                    let _ = v.paint(&engine);
+                } else if v
+                    .hidden_since
+                    .is_some_and(|t| t.elapsed().as_secs() >= 60)
+                {
+                    panel = None;
+                }
+            }
+        }
+        let s = &engine.profile().settings;
+        let frame = Instant::now();
+        let dt = previous.map_or(period, |last: Instant| {
+            frame.duration_since(last).as_secs_f32()
+        });
+        previous = Some(frame);
+        if rects.len() != pets.len()
+            || rects
+                .iter()
+                .zip(&pets)
+                .any(|(r, p)| r.0 != p.id || r.1 != p.rect())
+        {
+            rects.clear();
+            rects.extend(pets.iter().map(|p| (p.id.clone(), p.rect())));
+            buddies = layout::compute_buddy_directions(&rects, 48);
+        }
+        let mut animate = false;
+        let mut pet_events: Vec<(String, u32, u32)> = Vec::new();
+        for (i, p) in pets.iter_mut().enumerate() {
+            let rect = rects[i].1;
+            let dragging = drag.is_some_and(|d| d.0 == i);
+            if moved && !dragging && !s.ghost_lock {
+                p.motion.hover(
+                    (point.0 - rect.left) as f32 / (rect.right - rect.left) as f32,
+                    (point.1 - rect.top) as f32 / (rect.bottom - rect.top) as f32,
+                    now,
+                )
+            }
+            let pose = p.motion.step(
+                &controls,
+                now,
+                if animations == 0 { f32::INFINITY } else { dt },
+                View {
+                    rect,
+                    drag: dragging,
+                    buddy: buddies[i].1,
+                    follow: s.follow_cursor,
+                    mood,
+                },
+            );
+            let (ep, en) = p.motion.take_events();
+            if ep > 0 || en > 0 {
+                pet_events.push((p.id.clone(), ep, en));
+            }
+            animate |= p.motion.animating;
+            p.paint(pose, s)?;
+        }
+        for (id, ep, en) in pet_events {
+            for _ in 0..ep {
+                engine.record_pet(&id);
+            }
+            for _ in 0..en {
+                engine.record_nap(&id);
+            }
+        }
+        moved = false;
+        // Wait once for the entire batch, never once per pet. The hook thread
+        // collects input while DWM presents, so the next step reads the newest point.
+        if animate {
+            let wait_start = Instant::now();
+            let ok = DwmFlush() >= 0;
+            if ok && (wait_start.elapsed().as_micros() > 200 || !synced) {
+                synced = true;
+                continue;
+            }
+            // A disabled compositor or a non-blocking remote session must not spin.
+            synced = false;
+            let left = (period - frame.elapsed().as_secs_f32()).max(0.001);
+            std::thread::sleep(std::time::Duration::from_secs_f32(left));
+        } else {
+            previous = None;
+            synced = false;
+            MsgWaitForMultipleObjectsEx(
+                0,
+                null(),
+                if now - controls.activity < 750 {
+                    16
+                } else {
+                    60
+                },
+                QS_ALLINPUT,
+                MWMO_INPUTAVAILABLE,
+            );
+        }
+    }
+    Shell_NotifyIconW(NIM_DELETE, &tray);
+    input.shutdown();
+    std::fs::write(
+        store.base_dir().join("positions.json"),
+        serde_json::to_vec(&positions)?,
+    )?;
+    save(&store, &engine)
+}

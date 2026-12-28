@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="222" height="124" viewBox="-26 -12 222 124">
+<path fill="#ea4856" opacity="1" transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M85 76 C77 67.5 69.5 68.5 70.5 76 C69.5 83.5 77 84.5 85 76 Z"/>
+<defs><clipPath id="c1"><path transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M85 76 C77 67.5 69.5 68.5 70.5 76 C69.5 83.5 77 84.5 85 76 Z"/></clipPath></defs>
+<g clip-path="url(#c1)"><path fill="#bd2b39" opacity="1" transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M68 77.2h40v8h-40Z"/></g>
+<g clip-path="url(#c1)"><path fill="#ff7d88" opacity="1" transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M68 69h40v3.2h-40Z"/></g>
+<path fill="none" stroke="#201e26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M85 76 C77 67.5 69.5 68.5 70.5 76 C69.5 83.5 77 84.5 85 76 Z"/>
+<path fill="#ea4856" opacity="1" transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M91 76 C99 67.5 106.5 68.5 105.5 76 C106.5 83.5 99 84.5 91 76 Z"/>
+<defs><clipPath id="c2"><path transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M91 76 C99 67.5 106.5 68.5 105.5 76 C106.5 83.5 99 84.5 91 76 Z"/></clipPath></defs>
+<g clip-path="url(#c2)"><path fill="#bd2b39" opacity="1" transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M68 77.2h40v8h-40Z"/></g>
+<g clip-path="url(#c2)"><path fill="#ff7d88" opacity="1" transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M68 69h40v3.2h-40Z"/></g>
+<path fill="none" stroke="#201e26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M91 76 C99 67.5 106.5 68.5 105.5 76 C106.5 83.5 99 84.5 91 76 Z"/>
+<path fill="none" stroke="#8f1d28" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M82.5 75.2 Q78 73.8 75.5 75.5 M93.5 75.2 Q98 73.8 100.5 75.5"/>
+<path fill="#f05462" opacity="1" transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M84.4 72.2 Q88 70.8 91.6 72.2 Q92.4 76 91.6 79.8 Q88 81.2 84.4 79.8 Q83.6 76 84.4 72.2 Z"/>
+<defs><clipPath id="c3"><path transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M84.4 72.2 Q88 70.8 91.6 72.2 Q92.4 76 91.6 79.8 Q88 81.2 84.4 79.8 Q83.6 76 84.4 72.2 Z"/></clipPath></defs>
+<g clip-path="url(#c3)"><path fill="#c42e3c" opacity="1" transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M83 77.2h10v5h-10Z"/></g>
+<g clip-path="url(#c3)"><path fill="#ff8f99" opacity="1" transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M84 71.2h4v2.5h-4Z"/></g>
+<path fill="none" stroke="#201e26" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)" d="M84.4 72.2 Q88 70.8 91.6 72.2 Q92.4 76 91.6 79.8 Q88 81.2 84.4 79.8 Q83.6 76 84.4 72.2 Z"/>
+</svg>

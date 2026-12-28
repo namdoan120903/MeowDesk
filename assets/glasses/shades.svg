@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="222" height="124" viewBox="-26 -12 222 124">
+<path fill="none" stroke="#201e26" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform="translate(88 54) scale(1 1) translate(-88 -54)" d="M72 49.2Q88 47.2 104 49.2"/>
+<path fill="#262333" opacity="1" transform="translate(88 54) scale(1 1) translate(-88 -54)" d="M43 46.5H73Q73 62.5 58 62.5Q43 62.5 43 46.5Z"/>
+<defs><clipPath id="c1"><path transform="translate(88 54) scale(1 1) translate(-88 -54)" d="M43 46.5H73Q73 62.5 58 62.5Q43 62.5 43 46.5Z"/></clipPath></defs>
+<g clip-path="url(#c1)"><path fill="#3c3852" opacity="1" transform="translate(88 54) scale(1 1) translate(-88 -54)" d="M43 57H73V64H43Z"/></g>
+<g clip-path="url(#c1)"><path fill="rgb(255,255,255)" opacity="0.45" transform="translate(88 54) scale(1 1) translate(-88 -54)" d="M49 46L55 46L48 62L44 62Z"/></g>
+<g clip-path="url(#c1)"><path fill="rgb(255,255,255)" opacity="0.45" transform="translate(88 54) scale(1 1) translate(-88 -54)" d="M58 46L61.2 46L54.2 62L51.5 62Z"/></g>
+<path fill="none" stroke="#201e26" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform="translate(88 54) scale(1 1) translate(-88 -54)" d="M43 46.5H73Q73 62.5 58 62.5Q43 62.5 43 46.5Z"/>
+<path fill="#262333" opacity="1" transform="translate(88 54) scale(1 1) translate(-88 -54)" d="M103 46.5H133Q133 62.5 118 62.5Q103 62.5 103 46.5Z"/>
+<defs><clipPath id="c2"><path transform="translate(88 54) scale(1 1) translate(-88 -54)" d="M103 46.5H133Q133 62.5 118 62.5Q103 62.5 103 46.5Z"/></clipPath></defs>
+<g clip-path="url(#c2)"><path fill="#3c3852" opacity="1" transform="translate(88 54) scale(1 1) translate(-88 -54)" d="M103 57H133V64H103Z"/></g>
+<g clip-path="url(#c2)"><path fill="rgb(255,255,255)" opacity="0.45" transform="translate(88 54) scale(1 1) translate(-88 -54)" d="M109 46L115 46L108 62L104 62Z"/></g>
+<g clip-path="url(#c2)"><path fill="rgb(255,255,255)" opacity="0.45" transform="translate(88 54) scale(1 1) translate(-88 -54)" d="M118 46L121.2 46L114.2 62L111.5 62Z"/></g>
+<path fill="none" stroke="#201e26" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform="translate(88 54) scale(1 1) translate(-88 -54)" d="M103 46.5H133Q133 62.5 118 62.5Q103 62.5 103 46.5Z"/>
+</svg>

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="222" height="124" viewBox="-26 -12 222 124">
+<path fill="#fffef9" opacity="1" transform=" translate(88 94) translate(-88 -94)" d="M28 43 Q42 30 60 22 Q88 15 116 22 Q134 30 148 43 Q165 63 156 94 H20 Q11 63 28 43 Z"/>
+<defs><clipPath id="c4"><path transform=" translate(88 94) translate(-88 -94)" d="M28 43 Q42 30 60 22 Q88 15 116 22 Q134 30 148 43 Q165 63 156 94 H20 Q11 63 28 43 Z"/></clipPath></defs><g clip-path="url(#c4)"><path fill="#4a4650" opacity="1" transform=" translate(88 94) translate(-88 -94) translate(56 53) rotate(-12)" d="M18 0A18 15 0 0 1 -18 1.83693e-15A18 15 0 0 1 18 -3.67396e-15"/></g>
+<g clip-path="url(#c4)"><path fill="#4a4650" opacity="1" transform=" translate(88 94) translate(-88 -94)" d="M146 70A10 10 0 0 1 126 70A10 10 0 0 1 146 70"/></g>
+</svg>
