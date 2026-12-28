@@ -114,12 +114,27 @@ fn counts_petting_and_nap_transitions_once_per_session() {
     assert!(p1.petting);
     let p2 = m.step(&c, 370, 0.016, view());
     assert!(p2.petting);
-    assert_eq!(m.take_events(), (1, 0));
+    assert_eq!(m.take_events(), (1, 0, 0));
 
     // Jump far forward in idle time so the cat falls asleep.
     let s1 = m.step(&c, 600_000, 0.016, view());
     assert!(s1.asleep);
     let s2 = m.step(&c, 600_020, 0.016, view());
     assert!(s2.asleep);
-    assert_eq!(m.take_events(), (0, 1));
+    assert_eq!(m.take_events(), (0, 1, 0));
+
+    // Dropping fish lands on the right ground; grabbing opens mouth wide with squinting happy eyes;
+    // dragging into the mouth feeds the cat and increments treat count.
+    m.feed(600_100);
+    let landed = m.step(&c, 600_700, 0.05, view());
+    assert!(landed.fish_visible);
+    assert!(landed.fish_x > 160.0);
+    assert!(m.try_grab_fish(landed.fish_x / 222.0, landed.fish_y / 124.0));
+    let holding = m.step(&c, 600_800, 0.05, view());
+    assert!(holding.mouth > 0.5);
+    assert_eq!(holding.face, "grin");
+    assert!(m.move_fish(114.0 / 222.0, 76.0 / 124.0, 600_900));
+    let chomped = m.step(&c, 600_950, 0.05, view());
+    assert!(chomped.eating);
+    assert_eq!(m.take_events(), (0, 0, 1));
 }

@@ -124,6 +124,16 @@ struct Gesture {
     shy_until: u64,
     tail_ready: u64,
 }
+#[derive(Clone, Copy, Debug, Default)]
+enum FishState {
+    #[default]
+    None,
+    Falling { start: u64 },
+    OnGround { since: u64 },
+    Held { x: f32, y: f32 },
+    Chomping { start: u64, from_x: f32, from_y: f32 },
+}
+
 #[derive(Default)]
 struct Timers {
     next: [u64; 4],
@@ -143,6 +153,10 @@ struct Timers {
     was_asleep: bool,
     pending_pets: u32,
     pending_naps: u32,
+    pending_treats: u32,
+    fish: FishState,
+    eat_happy_until: u64,
+    next_treat_at: u64,
 }
 pub struct Motion {
     profile: Profile,
@@ -166,13 +180,82 @@ fn ease(x: &mut f32, target: f32, speed: f32, dt: f32) -> bool {
     }
 }
 impl Motion {
-    /// Drains newly triggered (petting, nap) edge events since the last call.
-    pub fn take_events(&mut self) -> (u32, u32) {
+    /// Drops a cute fish treat onto the right side of the desk so the user can pick it up and feed the cat.
+    pub fn feed(&mut self, now: u64) {
+        self.clock.fish = FishState::Falling { start: now };
+    }
+
+    pub fn is_holding_fish(&self) -> bool {
+        matches!(self.clock.fish, FishState::Held { .. })
+    }
+
+    /// Tries to grab a visible fish on the right side of the desk. Returns true if grabbed.
+    pub fn try_grab_fish(&mut self, nx: f32, ny: f32) -> bool {
+        let (fx, fy) = match self.clock.fish {
+            FishState::Falling { .. } | FishState::OnGround { .. } => {
+                (self.pose.fish_x, self.pose.fish_y)
+            }
+            _ => return false,
+        };
+        let cx = nx * 222.0;
+        let cy = ny * 124.0;
+        if (cx - fx).hypot(cy - fy) <= 28.0 {
+            self.clock.fish = FishState::Held { x: cx, y: cy };
+            self.clock.asleep = false;
+            self.clock.blep_end = 0;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Moves a held fish with the cursor; returns true if it entered the cat's mouth and got eaten.
+    pub fn move_fish(&mut self, nx: f32, ny: f32, now: u64) -> bool {
+        if !matches!(self.clock.fish, FishState::Held { .. }) {
+            return false;
+        }
+        let cx = (nx * 222.0).clamp(16.0, 206.0);
+        let cy = (ny * 124.0).clamp(12.0, 114.0);
+        if (cx - 114.0).hypot(cy - 76.0) <= 22.0 {
+            self.trigger_chomp(cx, cy, now);
+            true
+        } else {
+            self.clock.fish = FishState::Held { x: cx, y: cy };
+            false
+        }
+    }
+
+    /// Releases a held fish. If near the mouth, feeds the cat (returns true); otherwise sets it back on the ground.
+    pub fn release_fish(&mut self, now: u64) -> bool {
+        if let FishState::Held { x, y } = self.clock.fish {
+            if (x - 114.0).hypot(y - 76.0) <= 32.0 {
+                self.trigger_chomp(x, y, now);
+                return true;
+            }
+            self.clock.fish = FishState::OnGround { since: now };
+        }
+        false
+    }
+
+    fn trigger_chomp(&mut self, from_x: f32, from_y: f32, now: u64) {
+        self.clock.fish = FishState::Chomping {
+            start: now,
+            from_x,
+            from_y,
+        };
+        self.clock.eat_happy_until = now + 1_600;
+        self.clock.pending_treats = self.clock.pending_treats.saturating_add(1);
+    }
+
+    /// Drains newly triggered (petting, nap, treat) edge events since the last call.
+    pub fn take_events(&mut self) -> (u32, u32, u32) {
         let p = self.clock.pending_pets;
         let n = self.clock.pending_naps;
+        let tr = self.clock.pending_treats;
         self.clock.pending_pets = 0;
         self.clock.pending_naps = 0;
-        (p, n)
+        self.clock.pending_treats = 0;
+        (p, n, tr)
     }
 
     pub fn set_hat(&mut self, hat: Option<&str>) {
@@ -212,6 +295,7 @@ impl Motion {
         for (i, range) in m.intervals().into_iter().enumerate() {
             m.clock.next[i] = now + between(&mut m.seed, range)
         }
+        m.clock.next_treat_at = now + between(&mut m.seed, [480_000, 720_000]);
         m
     }
     fn intervals(&self) -> [[u64; 2]; 4] {
@@ -275,7 +359,10 @@ impl Motion {
         let t = &mut self.clock;
         let p = &self.profile;
         let idle = now - c.activity;
-        let sleep = idle >= p.sleep_after_ms;
+        let holding_fish = matches!(t.fish, FishState::Held { .. });
+        let chomping = matches!(t.fish, FishState::Chomping { .. });
+        let eat_happy = now < t.eat_happy_until;
+        let sleep = idle >= p.sleep_after_ms && !holding_fish && !chomping && !eat_happy;
         if t.asleep && !sleep {
             t.wake_end = now + 650
         }
@@ -307,9 +394,90 @@ impl Motion {
         if idle == 0 || pet || c.fast {
             t.end[3] = 0
         }
+        // Occasionally drop a surprise fish onto the right side of the desk while working.
+        if !sleep
+            && matches!(t.fish, FishState::None)
+            && now >= t.next_treat_at
+            && now.saturating_sub(c.activity) < 30_000
+        {
+            t.fish = FishState::Falling { start: now };
+            t.next_treat_at = now + between(&mut self.seed, [480_000, 720_000]);
+        }
+
+        // Advance fish state machine
+        let mut fish_visible = false;
+        let mut fish_x = 206.0f32;
+        let mut fish_y = 112.0f32;
+        let mut fish_rot = 0.0f32;
+        let mut fish_scale = 0.88f32;
+        let mut fish_animating = false;
+        match t.fish {
+            FishState::None => {}
+            FishState::Falling { start } => {
+                let u = ((now.saturating_sub(start)) as f32 / 550.0).clamp(0.0, 1.0);
+                fish_visible = true;
+                fish_animating = true;
+                fish_x = 208.0 - u * 2.0;
+                // Smooth gravity fall with a cute little bounce at the end
+                let drop = if u < 0.8 {
+                    let s = u / 0.8;
+                    s * s
+                } else {
+                    let b = (u - 0.8) / 0.2;
+                    1.0 - (b * std::f32::consts::PI).sin() * 0.09
+                };
+                fish_y = 18.0 + drop * 94.0;
+                fish_rot = -18.0 * (1.0 - u);
+                fish_scale = 0.88;
+                if u >= 1.0 {
+                    t.fish = FishState::OnGround { since: now };
+                }
+            }
+            FishState::OnGround { since } => {
+                let age = now.saturating_sub(since);
+                if age >= 30_000 {
+                    t.fish = FishState::None;
+                } else {
+                    fish_visible = true;
+                    fish_x = 206.0;
+                    fish_y = 112.0 + ((age as f32 * 0.004).sin() * 1.1);
+                    fish_rot = (age as f32 * 0.003).sin() * 4.0;
+                    fish_scale = 0.88;
+                    fish_animating = true;
+                }
+            }
+            FishState::Held { x, y } => {
+                fish_visible = true;
+                fish_x = x;
+                fish_y = y;
+                fish_rot = -12.0;
+                fish_scale = 1.15;
+                fish_animating = true;
+            }
+            FishState::Chomping {
+                start,
+                from_x,
+                from_y,
+            } => {
+                let u = ((now.saturating_sub(start)) as f32 / 280.0).clamp(0.0, 1.0);
+                if u >= 1.0 {
+                    t.fish = FishState::None;
+                } else {
+                    fish_visible = true;
+                    fish_animating = true;
+                    fish_x = from_x + (114.0 - from_x) * u;
+                    fish_y = from_y + (76.0 - from_y) * u;
+                    fish_rot = -15.0 + u * 25.0;
+                    fish_scale = (1.0 - u) * 1.1;
+                }
+            }
+        }
+
+        let waiting_for_food = holding_fish || chomping;
+        let eating = eat_happy;
         let click = c.click_end.is_some_and(|e| now < e);
-        let mouth = c.click_end.is_some_and(|e| now < e + p.mouth_hold_ms);
-        if click || pet || c.fast {
+        let mouth = waiting_for_food || c.click_end.is_some_and(|e| now < e + p.mouth_hold_ms);
+        if click || pet || waiting_for_food || eating || c.fast {
             t.blep_end = 0
         }
         for (i, range) in ranges.into_iter().enumerate() {
@@ -377,16 +545,22 @@ impl Motion {
         a.click = click;
         a.petting = pet;
         a.asleep = sleep;
+        a.eating = eating;
+        a.fish_visible = fish_visible;
+        a.fish_x = fish_x;
+        a.fish_y = fish_y;
+        a.fish_rot = fish_rot;
+        a.fish_scale = fish_scale;
         a.face = if sleep || now < t.end[0] || yawn {
             "closed"
-        } else if pet || celebrating || relaxed {
+        } else if pet || waiting_for_food || eating || celebrating || relaxed {
             "grin"
         } else if drowsy {
             "sleepy_eyes"
         } else {
             "eyes"
         };
-        let mut active = pet || sleep;
+        let mut active = pet || sleep || eating || fish_animating;
         let reduced = dt.is_infinite();
         let dt = if reduced { 1.0 } else { dt.clamp(0.001, 0.05) };
         macro_rules! channel {
@@ -412,7 +586,7 @@ impl Motion {
             },
             14.
         );
-        channel!(a.blush, if pet || celebrating { 0.78 } else { 0. }, 12.);
+        channel!(a.blush, if pet || waiting_for_food || eating || celebrating { 0.85 } else { 0. }, 12.);
         channel!(a.dx, mx, 24.);
         channel!(a.dy, my, 24.);
         channel!(a.travel, if c.on_mouse { 43. + mx } else { 0. }, 22.);
@@ -446,8 +620,8 @@ impl Motion {
         let lazy = p.id == "lazy";
         let (y, sx, sy) = if drag {
             (-4., 0., 0.)
-        } else if pet {
-            (1.2, 0.024, -0.024)
+        } else if pet || waiting_for_food || eating {
+            (1.2, 0.026, -0.026)
         } else if sleep {
             if lazy {
                 (7., 0.06, -0.12)
@@ -507,7 +681,7 @@ impl Motion {
         } else {
             0.
         };
-        t.vfx = if (pet || sleep) && !reduced {
+        t.vfx = if (pet || eating || sleep) && !reduced {
             t.vfx + dt
         } else {
             0.

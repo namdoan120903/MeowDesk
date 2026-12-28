@@ -4,7 +4,7 @@ use meodesk::{
     domain::{catalog::cats, engine::CompanionEngine, types::*},
     platform::{self, layout, InputSensor, PlatformInputHook},
     storage::AtomicJsonStore,
-    ui_panel::{PanelAction, UiPanel},
+    ui_panel::{render_break_nudge, PanelAction, UiPanel},
 };
 use std::{
     io,
@@ -59,6 +59,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
         TRAY => {
             if l as u32 == WM_RBUTTONUP {
                 PostMessageW(h, MENU, 1, 0);
+            } else if l as u32 == WM_LBUTTONUP {
+                PostMessageW(h, MENU, 2, 0);
             }
             0
         }
@@ -378,8 +380,9 @@ impl Pet {
         )
     }
 }
-unsafe fn tray_menu(pet: &Pet, s: &UserSettings) -> i32 {
+unsafe fn tray_menu(pet: &Pet, s: &UserSettings, hidden: bool) -> i32 {
     let root = CreatePopupMenu();
+    entry(root, 10, if hidden { "Show Cats" } else { "Hide Cats" }, false);
     entry(root, 1, "Open MeoDesk Panel", false);
     entry(root, 2, "Reset Cat Position", false);
     AppendMenuW(root, MF_SEPARATOR, 0, null());
@@ -411,6 +414,89 @@ unsafe fn tray_menu(pet: &Pet, s: &UserSettings) -> i32 {
     id
 }
 
+struct BreakNudge {
+    h: HWND,
+    _surface: Surface,
+    expires_at: Instant,
+}
+impl Drop for BreakNudge {
+    fn drop(&mut self) {
+        unsafe {
+            DestroyWindow(self.h);
+        }
+    }
+}
+impl BreakNudge {
+    unsafe fn show(anchor: platform::Rect, area: platform::Rect) -> io::Result<Self> {
+        let dpi = GetDpiForSystem() as f32 / 96.0;
+        let pixmap = render_break_nudge(dpi);
+        let surface = Surface::new(&pixmap)?;
+        let w = pixmap.width() as i32;
+        let h = pixmap.height() as i32;
+        let x = ((anchor.left + anchor.right - w) / 2)
+            .clamp(area.left + 8, (area.right - w - 8).max(area.left));
+        let y = (anchor.top - h - 8).clamp(area.top + 8, (area.bottom - h - 8).max(area.top));
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            wide("MeoDeskNudge").as_ptr(),
+            wide("MeoDesk · Break").as_ptr(),
+            WS_POPUP,
+            x,
+            y,
+            w,
+            h,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null()),
+            null(),
+        );
+        if hwnd.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        for (out, c) in std::slice::from_raw_parts_mut(
+            surface.dst.cast::<[u8; 4]>(),
+            pixmap.pixels().len(),
+        )
+        .iter_mut()
+        .zip(pixmap.pixels())
+        {
+            *out = [c.blue(), c.green(), c.red(), c.alpha()];
+        }
+        let blend = BLENDFUNCTION {
+            BlendOp: 0,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: 1,
+        };
+        let pos = POINT { x, y };
+        let size = SIZE { cx: w, cy: h };
+        UpdateLayeredWindow(
+            hwnd,
+            null_mut(),
+            &pos,
+            &size,
+            surface.dc,
+            &POINT { x: 0, y: 0 },
+            0,
+            &blend,
+            ULW_ALPHA,
+        );
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        Ok(Self {
+            h: hwnd,
+            _surface: surface,
+            expires_at: Instant::now() + std::time::Duration::from_secs(12),
+        })
+    }
+}
+unsafe extern "system" fn nudge_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_LBUTTONUP || m == WM_RBUTTONUP || m == WM_CLOSE {
+        PostMessageW(h, DISMISS, 0, 0);
+        return 0;
+    }
+    DefWindowProcW(h, m, w, l)
+}
+
 fn save(store: &AtomicJsonStore, e: &CompanionEngine) -> io::Result<()> {
     store.save_profile_atomic(e.profile())?;
     store.save_day_stats_atomic(e.today())
@@ -439,7 +525,21 @@ pub unsafe fn run() -> io::Result<()> {
     if RegisterClassW(&panel_class) == 0 {
         return Err(io::Error::last_os_error());
     }
+    let nudge_name = wide("MeoDeskNudge");
+    let nudge_class = WNDCLASSW {
+        lpfnWndProc: Some(nudge_proc),
+        hInstance: GetModuleHandleW(null()),
+        hCursor: LoadCursorW(null_mut(), IDC_HAND),
+        lpszClassName: nudge_name.as_ptr(),
+        ..zeroed()
+    };
+    if RegisterClassW(&nudge_class) == 0 {
+        return Err(io::Error::last_os_error());
+    }
     let mut panel: Option<Panel> = None;
+    let mut nudge: Option<BreakNudge> = None;
+    let mut hidden = false;
+    let mut next_break_secs: u32 = 45 * 60;
     let mut ignore_until = 0;
     let mut last_click = 0;
     let base = platform::data_dir()?;
@@ -481,6 +581,7 @@ pub unsafe fn run() -> io::Result<()> {
     let mut rects: Vec<(String, platform::Rect)> = Vec::with_capacity(4);
     let mut buddies = Vec::new();
     let mut drag = None;
+    let mut fish_drag: Option<usize> = None;
     let mut pets: Vec<Pet> = vec![];
     let mut tray: NOTIFYICONDATAW = zeroed();
     tray.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
@@ -512,6 +613,7 @@ pub unsafe fn run() -> io::Result<()> {
             Shell_NotifyIconW(NIM_DELETE, &tray);
             pets.clear();
             drag = None;
+            fish_drag = None;
             let s = &engine.profile().settings;
             area =
                 platform::query_primary_work_area().unwrap_or(platform::Rect::new(0, 0, 1024, 768));
@@ -568,6 +670,10 @@ pub unsafe fn run() -> io::Result<()> {
             if msg.message == WM_QUIT {
                 break 'app;
             }
+            if msg.message == DISMISS && nudge.as_ref().is_some_and(|n| n.h == msg.hwnd) {
+                nudge = None;
+                continue;
+            }
             if let Some(v) = &mut panel {
                 if msg.hwnd == v.h {
                     match msg.message {
@@ -620,10 +726,45 @@ pub unsafe fn run() -> io::Result<()> {
                             open_anchor = Some(i);
                             continue;
                         }
+                        if msg.wParam == 2 {
+                            // Left-click tray icon restores hidden cats immediately.
+                            if hidden {
+                                hidden = false;
+                                for pet in &pets {
+                                    ShowWindow(pet.h, SW_SHOWNOACTIVATE);
+                                }
+                            } else {
+                                open_anchor = Some(0);
+                            }
+                            continue;
+                        }
                         let mut s = engine.profile().settings.clone();
-                        let cmd = tray_menu(p, &s);
+                        let cmd = tray_menu(p, &s, hidden);
                         match cmd {
+                            10 => {
+                                hidden = !hidden;
+                                if hidden {
+                                    if let Some(v) = &mut panel {
+                                        v.hide();
+                                    }
+                                    nudge = None;
+                                    for pet in &pets {
+                                        ShowWindow(pet.h, SW_HIDE);
+                                    }
+                                } else {
+                                    for pet in &pets {
+                                        ShowWindow(pet.h, SW_SHOWNOACTIVATE);
+                                    }
+                                }
+                                continue;
+                            }
                             1 => {
+                                if hidden {
+                                    hidden = false;
+                                    for pet in &pets {
+                                        ShowWindow(pet.h, SW_SHOWNOACTIVATE);
+                                    }
+                                }
                                 if panel.as_ref().is_some_and(|v| v.visible) {
                                     if let Some(v) = &mut panel {
                                         v.hide();
@@ -673,15 +814,45 @@ pub unsafe fn run() -> io::Result<()> {
                     }
                     WM_LBUTTONDOWN => {
                         let (x, y) = input.cursor_pos();
-                        drag = Some((i, x - p.pos.x, y - p.pos.y));
-                        SetCapture(p.h);
+                        let r = p.rect();
+                        let nx = (x - r.left) as f32 / (r.right - r.left).max(1) as f32;
+                        let ny = (y - r.top) as f32 / (r.bottom - r.top).max(1) as f32;
+                        if p.motion.try_grab_fish(nx, ny) {
+                            fish_drag = Some(i);
+                            SetCapture(p.h);
+                        } else {
+                            drag = Some((i, x - p.pos.x, y - p.pos.y));
+                            SetCapture(p.h);
+                        }
                     }
                     WM_LBUTTONUP => {
                         ReleaseCapture();
+                        if let Some(idx) = fish_drag.take() {
+                            let now_ms = start.elapsed().as_millis() as u64;
+                            if idx < pets.len()
+                                && pets[idx].motion.release_fish(now_ms)
+                                && engine.profile().settings.sound_enabled
+                            {
+                                crate::sfx::play(None);
+                            }
+                        }
                         drag = None;
                     }
                     WM_MOUSEMOVE => {
-                        if let Some((idx, dx, dy)) = drag {
+                        if fish_drag == Some(i) {
+                            let (x, y) = input.cursor_pos();
+                            let r = p.rect();
+                            let nx = (x - r.left) as f32 / (r.right - r.left).max(1) as f32;
+                            let ny = (y - r.top) as f32 / (r.bottom - r.top).max(1) as f32;
+                            let now_ms = start.elapsed().as_millis() as u64;
+                            if p.motion.move_fish(nx, ny, now_ms) {
+                                ReleaseCapture();
+                                fish_drag = None;
+                                if engine.profile().settings.sound_enabled {
+                                    crate::sfx::play(None);
+                                }
+                            }
+                        } else if let Some((idx, dx, dy)) = drag {
                             if idx == i {
                                 let (x, y) = input.cursor_pos();
                                 p.pos = POINT {
@@ -743,6 +914,29 @@ pub unsafe fn run() -> io::Result<()> {
         let settings_update = match pending_action {
             PanelAction::None => None,
             PanelAction::Close => {
+                if let Some(v) = &mut panel {
+                    v.hide();
+                }
+                None
+            }
+            PanelAction::HideCats => {
+                hidden = true;
+                nudge = None;
+                if let Some(v) = &mut panel {
+                    v.hide();
+                }
+                for pet in &pets {
+                    ShowWindow(pet.h, SW_HIDE);
+                }
+                None
+            }
+            PanelAction::FeedCat(target_opt) => {
+                let now_ms = start.elapsed().as_millis() as u64;
+                for pet in &mut pets {
+                    if target_opt.as_deref().is_none_or(|id| id == pet.id) {
+                        pet.motion.feed(now_ms);
+                    }
+                }
                 if let Some(v) = &mut panel {
                     v.hide();
                 }
@@ -856,6 +1050,19 @@ pub unsafe fn run() -> io::Result<()> {
             }
             level = snap.level;
             mood = snap.mood;
+            if snap.streak_seconds < 60 {
+                next_break_secs = 45 * 60;
+            } else if snap.settings.break_reminder
+                && !hidden
+                && snap.streak_seconds >= next_break_secs
+                && !pets.is_empty()
+            {
+                nudge = BreakNudge::show(pets[0].rect(), area).ok();
+                next_break_secs = snap.streak_seconds + 45 * 60;
+            }
+            if nudge.as_ref().is_some_and(|n| Instant::now() >= n.expires_at) {
+                nudge = None;
+            }
             for ev in events {
                 if let DomainEvent::DailyRollover { completed_day } = ev {
                     store.save_day_stats_atomic(&completed_day)?
@@ -894,11 +1101,11 @@ pub unsafe fn run() -> io::Result<()> {
             buddies = layout::compute_buddy_directions(&rects, 48);
         }
         let mut animate = false;
-        let mut pet_events: Vec<(String, u32, u32)> = Vec::new();
+        let mut pet_events: Vec<(String, u32, u32, u32)> = Vec::new();
         for (i, p) in pets.iter_mut().enumerate() {
             let rect = rects[i].1;
             let dragging = drag.is_some_and(|d| d.0 == i);
-            if moved && !dragging && !s.ghost_lock {
+            if moved && !dragging && fish_drag != Some(i) && !s.ghost_lock {
                 p.motion.hover(
                     (point.0 - rect.left) as f32 / (rect.right - rect.left) as f32,
                     (point.1 - rect.top) as f32 / (rect.bottom - rect.top) as f32,
@@ -917,19 +1124,22 @@ pub unsafe fn run() -> io::Result<()> {
                     mood,
                 },
             );
-            let (ep, en) = p.motion.take_events();
-            if ep > 0 || en > 0 {
-                pet_events.push((p.id.clone(), ep, en));
+            let (ep, en, et) = p.motion.take_events();
+            if ep > 0 || en > 0 || et > 0 {
+                pet_events.push((p.id.clone(), ep, en, et));
             }
             animate |= p.motion.animating;
             p.paint(pose, s)?;
         }
-        for (id, ep, en) in pet_events {
+        for (id, ep, en, et) in pet_events {
             for _ in 0..ep {
                 engine.record_pet(&id);
             }
             for _ in 0..en {
                 engine.record_nap(&id);
+            }
+            for _ in 0..et {
+                engine.record_treat(&id);
             }
         }
         moved = false;

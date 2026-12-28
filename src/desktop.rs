@@ -13,7 +13,10 @@ use meodesk::{
     motion::{Controls, Motion, View},
     platform::{self, layout, InputSensor, PlatformInputHook},
     storage::AtomicJsonStore,
-    ui_panel::{PanelAction, UiPanel, PANEL_LOGICAL_H, PANEL_LOGICAL_W},
+    ui_panel::{
+        render_break_nudge, PanelAction, UiPanel, NUDGE_LOGICAL_H, NUDGE_LOGICAL_W,
+        PANEL_LOGICAL_H, PANEL_LOGICAL_W,
+    },
 };
 use tao::{
     dpi::{LogicalPosition, LogicalSize},
@@ -48,17 +51,11 @@ fn save(store: &AtomicJsonStore, e: &CompanionEngine) -> io::Result<()> {
 }
 
 fn build_tray_icon() -> Option<Icon> {
-    const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-      <circle cx="16" cy="18" r="10" fill="#fff8f0" stroke="#241e2e" stroke-width="2.2"/>
-      <path d="M7 14 L9 5 L15 10 Z M25 14 L23 5 L17 10 Z" fill="#fff8f0" stroke="#241e2e" stroke-width="2" stroke-linejoin="round"/>
-      <circle cx="12.5" cy="17.5" r="1.7" fill="#241e2e"/>
-      <circle cx="19.5" cy="17.5" r="1.7" fill="#241e2e"/>
-      <path d="M13.5 21 Q16 23 18.5 21" fill="none" stroke="#ff8fb1" stroke-width="2" stroke-linecap="round"/>
-    </svg>"##;
+    const SVG: &str = include_str!("../assets/icon.svg");
     let tree = resvg::usvg::Tree::from_str(SVG, &Default::default()).ok()?;
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(32, 32)?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(64, 64)?;
     resvg::render(&tree, resvg::tiny_skia::Transform::identity(), &mut pixmap.as_mut());
-    Icon::from_rgba(pixmap.data().to_vec(), 32, 32).ok()
+    Icon::from_rgba(pixmap.data().to_vec(), 64, 64).ok()
 }
 
 #[cfg(target_os = "macos")]
@@ -397,8 +394,60 @@ impl DesktopPanel {
     }
 }
 
+struct DesktopNudge {
+    window: Window,
+    _surface: native_surface::NativeSurface,
+    expires_at: Instant,
+}
+
+impl DesktopNudge {
+    fn show(
+        target: &EventLoopWindowTarget<UserEvent>,
+        anchor: platform::Rect,
+        area: platform::Rect,
+    ) -> io::Result<Self> {
+        let w = NUDGE_LOGICAL_W as i32;
+        let h = NUDGE_LOGICAL_H as i32;
+        let x = ((anchor.left + anchor.right - w) / 2)
+            .clamp(area.left + 8, (area.right - w - 8).max(area.left));
+        let y = (anchor.top - h - 8).clamp(area.top + 8, (area.bottom - h - 8).max(area.top));
+        let mut builder = WindowBuilder::new()
+            .with_title("MeoDesk · Break")
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_always_on_top(true)
+            .with_resizable(false)
+            .with_inner_size(LogicalSize::new(
+                NUDGE_LOGICAL_W as f64,
+                NUDGE_LOGICAL_H as f64,
+            ))
+            .with_position(LogicalPosition::new(x as f64, y as f64));
+        #[cfg(target_os = "macos")]
+        {
+            builder = builder.with_has_shadow(true);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            builder = builder.with_skip_taskbar(true);
+        }
+        let window = builder
+            .build(target)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        let scale = window.scale_factor() as f32;
+        let pixmap = render_break_nudge(scale);
+        let mut surface = native_surface::NativeSurface::attach(&window);
+        surface.present(&window, &pixmap);
+        Ok(Self {
+            window,
+            _surface: surface,
+            expires_at: Instant::now() + Duration::from_secs(12),
+        })
+    }
+}
+
 struct TrayState {
     _tray: TrayIcon,
+    hide_item: MenuItem,
     open_id: tray_icon::menu::MenuId,
     reset_id: tray_icon::menu::MenuId,
     ghost_item: CheckMenuItem,
@@ -411,6 +460,7 @@ struct TrayState {
 impl TrayState {
     fn new(s: &UserSettings, proxy: EventLoopProxy<UserEvent>) -> Option<Self> {
         let menu = Menu::new();
+        let hide_item = MenuItem::new("Hide Cats", true, None);
         let open_item = MenuItem::new("Open MeoDesk Panel", true, None);
         let reset_item = MenuItem::new("Reset Cat Position", true, None);
         let ghost_item = CheckMenuItem::new("Click-Through Mode", true, s.ghost_lock, None);
@@ -425,6 +475,7 @@ impl TrayState {
         let quit_item = MenuItem::new("Quit MeoDesk", true, None);
 
         let _ = menu.append_items(&[
+            &hide_item,
             &open_item,
             &reset_item,
             &PredefinedMenuItem::separator(),
@@ -450,6 +501,7 @@ impl TrayState {
 
         Some(Self {
             _tray: tray,
+            hide_item,
             open_id: open_item.id().clone(),
             reset_id: reset_item.id().clone(),
             ghost_item,
@@ -513,7 +565,12 @@ pub fn run() -> io::Result<()> {
     let mut rects: Vec<(String, platform::Rect)> = Vec::with_capacity(4);
     let mut buddies: Vec<(String, i8)> = Vec::new();
     let mut pets: Vec<DesktopPet> = Vec::new();
+    let mut fish_drag: Option<usize> = None;
+    let mut pet_cursor: (f32, f32) = (0.0, 0.0);
     let mut panel: Option<DesktopPanel> = None;
+    let mut nudge: Option<DesktopNudge> = None;
+    let mut hidden = false;
+    let mut next_break_secs: u32 = 45 * 60;
     let mut ignore_until: u128 = 0;
     let mut last_click: u32 = 0;
     let mut reset = true;
@@ -573,6 +630,22 @@ pub fn run() -> io::Result<()> {
                 event: win_event,
                 ..
             } => {
+                let is_nudge = nudge
+                    .as_ref()
+                    .is_some_and(|n| n.window.id() == window_id);
+                if is_nudge {
+                    if matches!(
+                        win_event,
+                        WindowEvent::CloseRequested
+                            | WindowEvent::MouseInput {
+                                state: ElementState::Released,
+                                ..
+                            }
+                    ) {
+                        nudge = None;
+                    }
+                    return;
+                }
                 let is_panel = panel
                     .as_ref()
                     .is_some_and(|p| p.window.id() == window_id);
@@ -632,12 +705,46 @@ pub fn run() -> io::Result<()> {
                     }
                 } else if let Some(idx) = pets.iter().position(|p| p.window.id() == window_id) {
                     match win_event {
+                        WindowEvent::CursorMoved { position, .. } => {
+                            let scale = pets[idx].window.scale_factor() as f32;
+                            let nx = (position.x as f32 / scale) / pets[idx].size.0.max(1) as f32;
+                            let ny = (position.y as f32 / scale) / pets[idx].size.1.max(1) as f32;
+                            pet_cursor = (nx, ny);
+                            if fish_drag == Some(idx) {
+                                let now_ms = start.elapsed().as_millis() as u64;
+                                if pets[idx].motion.move_fish(nx, ny, now_ms) {
+                                    fish_drag = None;
+                                    if engine.profile().settings.sound_enabled {
+                                        crate::sfx::play(None);
+                                    }
+                                }
+                            }
+                        }
                         WindowEvent::MouseInput {
                             state: ElementState::Pressed,
                             button: MouseButton::Left,
                             ..
                         } => {
-                            let _ = pets[idx].window.drag_window();
+                            if pets[idx].motion.try_grab_fish(pet_cursor.0, pet_cursor.1) {
+                                fish_drag = Some(idx);
+                            } else {
+                                let _ = pets[idx].window.drag_window();
+                            }
+                        }
+                        WindowEvent::MouseInput {
+                            state: ElementState::Released,
+                            button: MouseButton::Left,
+                            ..
+                        } => {
+                            if let Some(fi) = fish_drag.take() {
+                                let now_ms = start.elapsed().as_millis() as u64;
+                                if fi < pets.len()
+                                    && pets[fi].motion.release_fish(now_ms)
+                                    && engine.profile().settings.sound_enabled
+                                {
+                                    crate::sfx::play(None);
+                                }
+                            }
                         }
                         WindowEvent::MouseInput {
                             state: ElementState::Released,
@@ -665,7 +772,32 @@ pub fn run() -> io::Result<()> {
                 if let Some(t) = &tray {
                     let mut s = engine.profile().settings.clone();
                     let mut changed = true;
-                    if id == t.open_id {
+                    if id == *t.hide_item.id() {
+                        hidden = !hidden;
+                        t.hide_item
+                            .set_text(if hidden { "Show Cats" } else { "Hide Cats" });
+                        if hidden {
+                            if let Some(p) = &mut panel {
+                                p.hide();
+                            }
+                            nudge = None;
+                            for pet in &pets {
+                                pet.window.set_visible(false);
+                            }
+                        } else {
+                            for pet in &pets {
+                                pet.window.set_visible(true);
+                            }
+                        }
+                        changed = false;
+                    } else if id == t.open_id {
+                        if hidden {
+                            hidden = false;
+                            t.hide_item.set_text("Hide Cats");
+                            for pet in &pets {
+                                pet.window.set_visible(true);
+                            }
+                        }
                         if panel.as_ref().is_some_and(|p| p.visible) {
                             if let Some(p) = &mut panel {
                                 p.hide();
@@ -759,6 +891,32 @@ pub fn run() -> io::Result<()> {
         let settings_update = match pending_action {
             PanelAction::None => None,
             PanelAction::Close => {
+                if let Some(p) = &mut panel {
+                    p.hide();
+                }
+                None
+            }
+            PanelAction::HideCats => {
+                hidden = true;
+                nudge = None;
+                if let Some(p) = &mut panel {
+                    p.hide();
+                }
+                for pet in &pets {
+                    pet.window.set_visible(false);
+                }
+                if let Some(t) = &tray {
+                    t.hide_item.set_text("Show Cats");
+                }
+                None
+            }
+            PanelAction::FeedCat(target_opt) => {
+                let now_ms = start.elapsed().as_millis() as u64;
+                for pet in &mut pets {
+                    if target_opt.as_deref().is_none_or(|id| id == pet.id) {
+                        pet.motion.feed(now_ms);
+                    }
+                }
                 if let Some(p) = &mut panel {
                     p.hide();
                 }
@@ -868,6 +1026,19 @@ pub fn run() -> io::Result<()> {
             }
             level = snap.level;
             mood = snap.mood;
+            if snap.streak_seconds < 60 {
+                next_break_secs = 45 * 60;
+            } else if snap.settings.break_reminder
+                && !hidden
+                && snap.streak_seconds >= next_break_secs
+                && !pets.is_empty()
+            {
+                nudge = DesktopNudge::show(target, pets[0].rect(), area).ok();
+                next_break_secs = snap.streak_seconds + 45 * 60;
+            }
+            if nudge.as_ref().is_some_and(|n| Instant::now() >= n.expires_at) {
+                nudge = None;
+            }
             for ev in events {
                 if let DomainEvent::DailyRollover { completed_day } = ev {
                     let _ = store.save_day_stats_atomic(&completed_day);
@@ -904,10 +1075,10 @@ pub fn run() -> io::Result<()> {
         }
 
         let mut animate = false;
-        let mut pet_events: Vec<(String, u32, u32)> = Vec::new();
+        let mut pet_events: Vec<(String, u32, u32, u32)> = Vec::new();
         for (i, p) in pets.iter_mut().enumerate() {
             let rect = rects[i].1;
-            if moved && !s.ghost_lock {
+            if moved && fish_drag != Some(i) && !s.ghost_lock {
                 p.motion.hover(
                     (point.0 - rect.left) as f32 / (rect.right - rect.left).max(1) as f32,
                     (point.1 - rect.top) as f32 / (rect.bottom - rect.top).max(1) as f32,
@@ -926,19 +1097,22 @@ pub fn run() -> io::Result<()> {
                     mood,
                 },
             );
-            let (ep, en) = p.motion.take_events();
-            if ep > 0 || en > 0 {
-                pet_events.push((p.id.clone(), ep, en));
+            let (ep, en, et) = p.motion.take_events();
+            if ep > 0 || en > 0 || et > 0 {
+                pet_events.push((p.id.clone(), ep, en, et));
             }
             animate |= p.motion.animating;
             p.paint(pose, s);
         }
-        for (id, ep, en) in pet_events {
+        for (id, ep, en, et) in pet_events {
             for _ in 0..ep {
                 engine.record_pet(&id);
             }
             for _ in 0..en {
                 engine.record_nap(&id);
+            }
+            for _ in 0..et {
+                engine.record_treat(&id);
             }
         }
         moved = false;

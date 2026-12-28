@@ -42,6 +42,7 @@ const C_TOGGLE_OFF: [u8; 4] = [0x57, 0x50, 0x63, 255];
 const C_TOGGLE_KNOB_ON: [u8; 4] = [0x38, 0x26, 0x37, 255];
 const C_SKY_0: [u8; 4] = [0x43, 0x37, 0x5e, 255];
 const C_SKY_1: [u8; 4] = [0x53, 0x43, 0x73, 255];
+const C_MINT: [u8; 4] = [0x88, 0xda, 0xcb, 255];
 const C_BAR_TONES: [[u8; 4]; 4] = [
     [0xff, 0xab, 0xc4, 255],
     [0xc5, 0xb5, 0xff, 255],
@@ -62,6 +63,11 @@ fn icon_svg(name: &str, color_hex: &str) -> String {
         "mouse" => r#"<rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/>"#,
         "heart" => r#"<path d="M12 20C12 20 4 14.8 4 9.5C4 6.5 6.3 4.5 8.8 4.5C10.5 4.5 11.5 5.5 12 6.6C12.5 5.5 13.5 4.5 15.2 4.5C17.7 4.5 20 6.5 20 9.5C20 14.8 12 20 12 20Z"/>"#,
         "sleep" => r#"<path d="M19 14.5C17.8 15.1 16.5 15.4 15.1 15.4C10.8 15.4 7.3 11.9 7.3 7.6C7.3 6.2 7.6 4.9 8.2 3.8C5.2 5 3.2 8 3.2 11.5C3.2 16.1 6.9 19.8 11.5 19.8C15 19.8 18 17.6 19 14.5Z"/>"#,
+        "eye_off" => r#"<path d="M3 3l18 18M10.5 10.6a2.5 2.5 0 0 0 3 3M9.9 5.2A9.5 9.5 0 0 1 12 5c5 0 8.8 3.5 10 7a11 11 0 0 1-2.6 4M6.6 6.7A11 11 0 0 0 2 12c1.2 3.5 5 7 10 7a9.7 9.7 0 0 0 4-.8"/>"#,
+        "fish" => r#"<path d="M16 12L21 8v8l-5-4ZM3 12c2.2-3.8 6.5-5 10.5-3.4C15.5 9.4 16.5 10.7 16.5 12s-1 2.6-3 3.4C9.5 17 5.2 15.8 3 12Z"/><circle cx="7.5" cy="11.2" r="0.8"/>"#,
+        "dice" => r#"<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="0.9"/><circle cx="15" cy="9" r="0.9"/><circle cx="12" cy="12" r="0.9"/><circle cx="9" cy="15" r="0.9"/><circle cx="15" cy="15" r="0.9"/>"#,
+        "undo" => r#"<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>"#,
+        "drop" => r#"<path d="M12 3.5C12 3.5 6 10.2 6 14.2C6 17.6 8.7 20.3 12 20.3C15.3 20.3 18 17.6 18 14.2C18 10.2 12 3.5 12 3.5Z"/>"#,
         "close" => r#"<path d="m6 6 12 12M6 18 18 6"/>"#,
         "check" => r#"<path d="m6 12.5 4 4 8-9" stroke-width="3"/>"#,
         _ => "",
@@ -110,6 +116,8 @@ impl GearSlot {
 pub enum PanelAction {
     None,
     Close,
+    HideCats,
+    FeedCat(Option<String>),
     UpdateSettings(UserSettings),
     UpdateCats(UserSettings, EquipMode),
     AlignCats,
@@ -118,19 +126,24 @@ pub enum PanelAction {
 #[derive(Clone, Debug, PartialEq)]
 enum HitTarget {
     Close,
+    HideCats,
     Tab(Tab),
     StatsCat(Option<String>),
+    FeedCat,
     EnableAppTracking,
     CatCard(String),
     AlignCats,
     GearCat(String),
     GearSlot(GearSlot),
+    GearRandom,
+    GearUndo,
     GearItem(GearSlot, Option<String>),
     Scale(f32),
     DeskSkin(Option<String>),
     ToggleSmartFocus,
     ToggleGhostLock,
     ToggleFollowCursor,
+    ToggleBreakReminder,
     ToggleAutoStart,
 }
 
@@ -155,57 +168,17 @@ struct FontSet {
 }
 
 impl FontSet {
-    fn load_system() -> Self {
-        let regular_paths: &[&str] = &[
-            #[cfg(windows)]
-            r"C:\Windows\Fonts\segoeui.ttf",
-            #[cfg(windows)]
-            r"C:\Windows\Fonts\arial.ttf",
-            #[cfg(target_os = "macos")]
-            "/System/Library/Fonts/SFNS.ttf",
-            #[cfg(target_os = "macos")]
-            "/System/Library/Fonts/Supplemental/Arial.ttf",
-            #[cfg(target_os = "macos")]
-            "/Library/Fonts/Arial.ttf",
-            #[cfg(target_os = "linux")]
-            "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
-            #[cfg(target_os = "linux")]
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            #[cfg(target_os = "linux")]
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        ];
-        let bold_paths: &[&str] = &[
-            #[cfg(windows)]
-            r"C:\Windows\Fonts\segoeuib.ttf",
-            #[cfg(windows)]
-            r"C:\Windows\Fonts\seguisb.ttf",
-            #[cfg(windows)]
-            r"C:\Windows\Fonts\arialbd.ttf",
-            #[cfg(target_os = "macos")]
-            "/System/Library/Fonts/SFNS.ttf",
-            #[cfg(target_os = "macos")]
-            "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
-            #[cfg(target_os = "linux")]
-            "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf",
-            #[cfg(target_os = "linux")]
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-            #[cfg(target_os = "linux")]
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        ];
-
-        let load_first = |paths: &[&str]| {
-            for p in paths {
-                if let Ok(bytes) = std::fs::read(p) {
-                    if let Ok(font) = Font::from_bytes(bytes, FontSettings::default()) {
-                        return Some(font);
-                    }
-                }
-            }
-            None
-        };
-
-        let regular = load_first(regular_paths);
-        let bold = load_first(bold_paths);
+    fn load_embedded() -> Self {
+        let regular = Font::from_bytes(
+            include_bytes!("../assets/fonts/Fredoka-Medium.ttf") as &[u8],
+            FontSettings::default(),
+        )
+        .ok();
+        let bold = Font::from_bytes(
+            include_bytes!("../assets/fonts/Fredoka-Bold.ttf") as &[u8],
+            FontSettings::default(),
+        )
+        .ok();
         Self { regular, bold }
     }
 
@@ -225,6 +198,7 @@ pub struct UiPanel {
     gear_slot: GearSlot,
     editing_cat: Option<String>,
     stats_cat: Option<String>,
+    undo_outfit: Option<(String, CatOutfit)>,
     scroll_y: f32,
     max_scroll: f32,
     hover: Option<HitTarget>,
@@ -249,13 +223,14 @@ impl UiPanel {
             gear_slot: GearSlot::Hat,
             editing_cat: None,
             stats_cat: None,
+            undo_outfit: None,
             scroll_y: 0.0,
             max_scroll: 0.0,
             hover: None,
             hits: Vec::with_capacity(48),
             cats: cats(),
             gear_items: items(),
-            fonts: FontSet::load_system(),
+            fonts: FontSet::load_embedded(),
             icon_cache: HashMap::new(),
             thumb_cache: HashMap::new(),
             dirty: true,
@@ -339,6 +314,7 @@ impl UiPanel {
         self.dirty = true;
         match target {
             HitTarget::Close => PanelAction::Close,
+            HitTarget::HideCats => PanelAction::HideCats,
             HitTarget::Tab(t) => {
                 if self.tab != t {
                     self.tab = t;
@@ -349,6 +325,81 @@ impl UiPanel {
             HitTarget::StatsCat(cat_opt) => {
                 self.stats_cat = cat_opt;
                 PanelAction::None
+            }
+            HitTarget::FeedCat => PanelAction::FeedCat(self.stats_cat.clone()),
+            HitTarget::GearRandom => {
+                let target_cat = self.target_gear_cat_id(snap);
+                // Keep the original outfit from BEFORE the first Random click so Undo always restores it.
+                if self
+                    .undo_outfit
+                    .as_ref()
+                    .is_none_or(|(id, _)| id != &target_cat)
+                {
+                    let prev_outfit = outfit_for_cat(snap, &target_cat);
+                    self.undo_outfit = Some((target_cat.clone(), prev_outfit));
+                }
+                let mut seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(1337);
+                let mut next_rand = || {
+                    seed = seed
+                        .wrapping_mul(6364136223846793005)
+                        .wrapping_add(1442695040888963407);
+                    (seed >> 32) as usize
+                };
+                let mut pick_slot = |slot: &str, chance_pct: usize| -> Option<String> {
+                    if next_rand() % 100 >= chance_pct {
+                        return None;
+                    }
+                    let pool: Vec<&str> = self
+                        .gear_items
+                        .iter()
+                        .filter(|it| it.slot == slot)
+                        .map(|it| it.id.as_str())
+                        .collect();
+                    if pool.is_empty() {
+                        None
+                    } else {
+                        Some(pool[next_rand() % pool.len()].to_string())
+                    }
+                };
+                let outfit = CatOutfit {
+                    hat: pick_slot("hat", 90),
+                    glasses: pick_slot("glasses", 50),
+                    collar: pick_slot("collar", 60),
+                    prop: pick_slot("prop", 75),
+                };
+                let mut s = snap.settings.clone();
+                s.cat_outfits.insert(target_cat.clone(), outfit.clone());
+                let active = self.active_cat_ids(snap);
+                if active.first().map(String::as_str) == Some(target_cat.as_str()) {
+                    s.hat = outfit.hat;
+                    s.glasses = outfit.glasses;
+                    s.collar = outfit.collar;
+                    s.prop = outfit.prop;
+                }
+                PanelAction::UpdateSettings(s)
+            }
+            HitTarget::GearUndo => {
+                let target_cat = self.target_gear_cat_id(snap);
+                let Some((saved_cat, saved_outfit)) = self.undo_outfit.take() else {
+                    return PanelAction::None;
+                };
+                if saved_cat != target_cat {
+                    self.undo_outfit = Some((saved_cat, saved_outfit));
+                    return PanelAction::None;
+                }
+                let mut s = snap.settings.clone();
+                s.cat_outfits.insert(target_cat.clone(), saved_outfit.clone());
+                let active = self.active_cat_ids(snap);
+                if active.first().map(String::as_str) == Some(target_cat.as_str()) {
+                    s.hat = saved_outfit.hat;
+                    s.glasses = saved_outfit.glasses;
+                    s.collar = saved_outfit.collar;
+                    s.prop = saved_outfit.prop;
+                }
+                PanelAction::UpdateSettings(s)
             }
             HitTarget::EnableAppTracking => {
                 let mut s = snap.settings.clone();
@@ -440,6 +491,11 @@ impl UiPanel {
                 s.follow_cursor = !s.follow_cursor;
                 PanelAction::UpdateSettings(s)
             }
+            HitTarget::ToggleBreakReminder => {
+                let mut s = snap.settings.clone();
+                s.break_reminder = !s.break_reminder;
+                PanelAction::UpdateSettings(s)
+            }
             HitTarget::ToggleAutoStart => {
                 let mut s = snap.settings.clone();
                 s.auto_start = !s.auto_start;
@@ -487,7 +543,29 @@ impl UiPanel {
 
         // 1. Header
         self.draw_svg("paw", ICON_PAW, 16.0, 11.0, 23.0, 23.0, None);
-        self.draw_text("MeoDesk", 47.0, 12.0, 18.0, true, C_WHITE, None);
+        self.draw_text_centered_y("MeoDesk", 47.0, 10.0, 26.0, 18.0, true, C_WHITE, None);
+
+        // Quick Hide pill button next to Close X
+        let hide_hover = self.hover == Some(HitTarget::HideCats);
+        self.fill_round_rect(
+            248.0,
+            10.0,
+            64.0,
+            26.0,
+            13.0,
+            if hide_hover { C_RULE } else { C_CHIP_ACTIVE },
+            None,
+        );
+        self.stroke_round_rect(248.5, 10.5, 63.0, 25.0, 13.0, 1.0, C_PINK, None);
+        self.draw_icon("eye_off", "#ffabc4", 256.0, 16.0, 14.0, 14.0, None);
+        self.draw_text_centered_y("Hide", 274.0, 10.0, 26.0, 11.5, true, C_PINK, None);
+        self.hits.push(HitBox {
+            x: 248.0,
+            y: 10.0,
+            w: 64.0,
+            h: 26.0,
+            target: HitTarget::HideCats,
+        });
 
         let close_hover = self.hover == Some(HitTarget::Close);
         if close_hover {
@@ -525,7 +603,7 @@ impl UiPanel {
             let total_w = 15.0 + 5.0 + text_w;
             let sx = tx + (tw - total_w) * 0.5;
             self.draw_icon(ico, hex, sx, 58.5, 15.0, 15.0, None);
-            self.draw_text(label, sx + 20.0, 59.5, 12.0, true, fg, None);
+            self.draw_text_centered_y(label, sx + 20.0, 50.0, 32.0, 12.0, true, fg, None);
             self.hits.push(HitBox {
                 x: tx,
                 y: 50.0,
@@ -583,10 +661,11 @@ impl UiPanel {
                 self.fill_round_rect(cx, 94.0, chip_w, 24.0, 9.0, bg, None);
                 let text = truncate_text(&label, 9);
                 let lw = self.measure_text(&text, 11.0, true);
-                self.draw_text(
+                self.draw_text_centered_y(
                     &text,
                     cx + (chip_w - lw) * 0.5,
-                    100.0,
+                    94.0,
+                    24.0,
                     11.0,
                     true,
                     if is_sel { C_PINK } else { C_MUTED },
@@ -619,52 +698,73 @@ impl UiPanel {
         let dur = format_duration(snap.today.active_seconds);
         self.draw_text(&dur, card_x + 18.0, card_y + 44.0, 29.0, true, C_WHITE, None);
 
-        // Live cat portrait on right side of night-desk
+        // Live cat portrait on right side of night-desk (click to drop a fish treat!)
         let cat_id = self
             .stats_cat
             .clone()
             .unwrap_or_else(|| active[0].clone());
         let outfit = outfit_for_cat(snap, &cat_id);
+        let portrait_x = card_x + card_w - 153.0;
+        let portrait_y = card_y + 10.0;
+        let portrait_hover = self.hover == Some(HitTarget::FeedCat);
         self.draw_cat_thumb(
             &cat_id,
             &outfit,
             snap.settings.desk_skin.as_deref(),
-            card_x + card_w - 153.0,
-            card_y + 10.0,
+            portrait_x,
+            if portrait_hover { portrait_y - 2.0 } else { portrait_y },
             147.0,
             82.0,
             None,
         );
+        self.hits.push(HitBox {
+            x: portrait_x,
+            y: portrait_y,
+            w: 147.0,
+            h: 82.0,
+            target: HitTarget::FeedCat,
+        });
 
-        // Bottom 4-column counters bar (keys | clicks | pets | naps)
-        let (pets_count, naps_count) = match self.stats_cat.as_deref() {
+        // Bottom 5-column counters bar (keys | clicks | pets | naps | treats)
+        let (pets_count, naps_count, treats_count) = match self.stats_cat.as_deref() {
             Some(id) => (
                 snap.today.cat_pets.get(id).copied().unwrap_or(0),
                 snap.today.cat_naps.get(id).copied().unwrap_or(0),
+                snap.today.cat_treats.get(id).copied().unwrap_or(0),
             ),
-            None => (snap.today.pets, snap.today.naps),
+            None => (snap.today.pets, snap.today.naps, snap.today.treats),
         };
         let cy = card_y + 100.0;
-        let col_w = card_w / 4.0;
+        let col_w = card_w / 5.0;
         let counters = [
             ("keys", "#ffabc4", format_compact(snap.today.keys), "keys"),
             ("mouse", "#c5b5ff", format_compact(snap.today.clicks), "clicks"),
             ("heart", "#ff8fb1", format_compact(pets_count), "pets"),
             ("sleep", "#88dacb", format_compact(naps_count), "naps"),
+            ("fish", "#ffd197", format_compact(treats_count), "treats"),
         ];
         for (i, (ico, hex, val, label)) in counters.iter().enumerate() {
             let cx = card_x + i as f32 * col_w;
             if i > 0 {
                 self.fill_rect(cx.round(), cy + 11.0, 1.0, 24.0, C_DIVIDER, None);
             }
-            let vw = self.measure_text(val, 12.5, true);
-            let top_w = 14.0 + 4.0 + vw;
+            let vw = self.measure_text(val, 11.5, true);
+            let top_w = 13.0 + 3.0 + vw;
             let sx = cx + (col_w - top_w) * 0.5;
-            self.draw_icon(ico, hex, sx, cy + 7.0, 14.0, 14.0, None);
-            self.draw_text(val, sx + 18.0, cy + 7.5, 12.5, true, C_WHITE, None);
+            self.draw_icon(ico, hex, sx, cy + 8.0, 13.0, 13.0, None);
+            self.draw_text_centered_y(val, sx + 16.0, cy + 6.0, 17.0, 11.5, true, C_WHITE, None);
 
-            let lw = self.measure_text(label, 10.5, false);
-            self.draw_text(label, cx + (col_w - lw) * 0.5, cy + 26.0, 10.5, false, C_MUTED, None);
+            let lw = self.measure_text(label, 10.0, false);
+            self.draw_text_centered_y(
+                label,
+                cx + (col_w - lw) * 0.5,
+                cy + 25.0,
+                16.0,
+                10.0,
+                false,
+                C_MUTED,
+                None,
+            );
         }
 
         // App activity section
@@ -706,10 +806,11 @@ impl UiPanel {
                 None,
             );
             let lw = self.measure_text("Enable app tracking", 12.0, true);
-            self.draw_text(
+            self.draw_text_centered_y(
                 "Enable app tracking",
                 btn_x + (btn_w - lw) * 0.5,
-                btn_y + 10.0,
+                btn_y,
+                btn_h,
                 12.0,
                 true,
                 C_BASE,
@@ -880,7 +981,7 @@ impl UiPanel {
                 None,
             );
             let aw = self.measure_text("Align", 12.0, true);
-            self.draw_text("Align", bx + (bw - aw) * 0.5, by + 7.5, 12.0, true, C_PINK, None);
+            self.draw_text_centered_y("Align", bx + (bw - aw) * 0.5, by, bh, 12.0, true, C_PINK, None);
             self.hits.push(HitBox {
                 x: bx,
                 y: by,
@@ -916,6 +1017,58 @@ impl UiPanel {
         self.draw_text("Styling", 104.0, 102.0, 11.0, false, C_MUTED, None);
         self.draw_text(&gear_cat.name, 104.0, 118.0, 15.0, true, C_WHITE, None);
 
+        // Undo + Random buttons on right side of Styling row
+        let can_undo = self
+            .undo_outfit
+            .as_ref()
+            .is_some_and(|(id, _)| id == &gear_cat.id);
+        if can_undo {
+            let undo_hover = self.hover == Some(HitTarget::GearUndo);
+            let ux = 224.0;
+            let uy = 102.0;
+            self.fill_round_rect(
+                ux,
+                uy,
+                28.0,
+                28.0,
+                10.0,
+                if undo_hover { C_RULE } else { C_TILE },
+                None,
+            );
+            self.draw_icon("undo", "#c3bbd3", ux + 7.0, uy + 7.0, 14.0, 14.0, None);
+            self.hits.push(HitBox {
+                x: ux,
+                y: uy,
+                w: 28.0,
+                h: 28.0,
+                target: HitTarget::GearUndo,
+            });
+        }
+
+        let rand_hover = self.hover == Some(HitTarget::GearRandom);
+        let rx = 258.0;
+        let ry = 102.0;
+        let rw = 90.0;
+        let rh = 28.0;
+        self.fill_round_rect(
+            rx,
+            ry,
+            rw,
+            rh,
+            10.0,
+            if rand_hover { C_LILAC_HOVER } else { C_LILAC },
+            None,
+        );
+        self.draw_icon("dice", "#211e2b", rx + 10.0, ry + 7.0, 14.0, 14.0, None);
+        self.draw_text_centered_y("Random", rx + 29.0, ry, rh, 11.5, true, C_BASE, None);
+        self.hits.push(HitBox {
+            x: rx,
+            y: ry,
+            w: rw,
+            h: rh,
+            target: HitTarget::GearRandom,
+        });
+
         let mut y_cursor = 146.0;
 
         // Optional active cat picker row
@@ -936,10 +1089,11 @@ impl UiPanel {
                     };
                     self.fill_round_rect(cx, y_cursor, chip_w, 26.0, 9.0, bg, None);
                     let nw = self.measure_text(&cat_name, 11.5, true);
-                    self.draw_text(
+                    self.draw_text_centered_y(
                         &cat_name,
                         cx + (chip_w - nw) * 0.5,
-                        y_cursor + 6.5,
+                        y_cursor,
+                        26.0,
                         11.5,
                         true,
                         if is_sel { C_PINK } else { C_MUTED },
@@ -976,10 +1130,11 @@ impl UiPanel {
                 self.fill_round_rect(sx, y_cursor, sub_w, 28.0, 10.0, C_RULE, None);
             }
             let lw = self.measure_text(slot.label(), 12.0, true);
-            self.draw_text(
+            self.draw_text_centered_y(
                 slot.label(),
                 sx + (sub_w - lw) * 0.5,
-                y_cursor + 7.5,
+                y_cursor,
+                28.0,
                 12.0,
                 true,
                 if is_sel { C_PINK } else { C_MUTED },
@@ -1112,10 +1267,11 @@ impl UiPanel {
                 self.fill_round_rect(bx, r1 + 13.0, 34.0, 28.0, 9.0, C_RULE, None);
             }
             let lw = self.measure_text(label, 12.0, true);
-            self.draw_text(
+            self.draw_text_centered_y(
                 label,
                 bx + (34.0 - lw) * 0.5,
-                r1 + 20.5,
+                r1 + 13.0,
+                28.0,
                 12.0,
                 true,
                 if active { C_BASE } else { C_WHITE },
@@ -1159,10 +1315,11 @@ impl UiPanel {
                 self.fill_round_rect(bx, r2 + 46.0, bw, 28.0, 9.0, C_RULE, None);
             }
             let lw = self.measure_text(label, 11.5, true);
-            self.draw_text(
+            self.draw_text_centered_y(
                 label,
                 bx + (bw - lw) * 0.5,
-                r2 + 53.5,
+                r2 + 46.0,
+                28.0,
                 11.5,
                 true,
                 if active { C_BASE } else { C_WHITE },
@@ -1177,7 +1334,7 @@ impl UiPanel {
             });
         }
 
-        // Rows 3-6: Toggle switches
+        // Rows 3-7: Toggle switches (5 compact rows)
         let toggles = [
             (
                 "App tracking",
@@ -1198,6 +1355,12 @@ impl UiPanel {
                 HitTarget::ToggleFollowCursor,
             ),
             (
+                "Break reminder",
+                "Gentle nudge after 45m focused.",
+                s.break_reminder,
+                HitTarget::ToggleBreakReminder,
+            ),
+            (
                 "Launch at startup",
                 "Show your cats when you sign in.",
                 s.auto_start,
@@ -1206,34 +1369,34 @@ impl UiPanel {
         ];
 
         for (i, (title, sub, checked, target)) in toggles.into_iter().enumerate() {
-            let ry = 230.0 + i as f32 * 43.0;
+            let ry = 228.0 + i as f32 * 35.0;
             self.fill_rect(14.0, ry, 334.0, 1.0, C_RULE, None);
             let hovered = self.hover.as_ref() == Some(&target);
             if hovered {
-                self.fill_round_rect(14.0, ry + 2.0, 334.0, 39.0, 8.0, [0x2a, 0x26, 0x36, 255], None);
+                self.fill_round_rect(14.0, ry + 2.0, 334.0, 31.0, 8.0, [0x2a, 0x26, 0x36, 255], None);
             }
-            self.draw_text(title, 18.0, ry + 6.0, 12.5, true, C_WHITE, None);
-            self.draw_text(sub, 18.0, ry + 22.0, 11.0, false, C_MUTED, None);
+            self.draw_text(title, 18.0, ry + 4.0, 12.0, true, C_WHITE, None);
+            self.draw_text(sub, 18.0, ry + 18.0, 10.5, false, C_MUTED, None);
 
-            // Pill toggle (38x22)
-            let tx = 306.0;
-            let ty = ry + 11.0;
+            // Pill toggle (36x20)
+            let tx = 308.0;
+            let ty = ry + 7.5;
             self.fill_round_rect(
                 tx,
                 ty,
-                38.0,
-                22.0,
-                11.0,
+                36.0,
+                20.0,
+                10.0,
                 if checked { C_PINK } else { C_TOGGLE_OFF },
                 None,
             );
-            let kx = if checked { tx + 19.0 } else { tx + 3.0 };
+            let kx = if checked { tx + 18.0 } else { tx + 2.5 };
             self.fill_round_rect(
                 kx,
-                ty + 3.0,
-                16.0,
-                16.0,
-                8.0,
+                ty + 2.5,
+                15.0,
+                15.0,
+                7.5,
                 if checked { C_TOGGLE_KNOB_ON } else { C_WHITE },
                 None,
             );
@@ -1242,7 +1405,7 @@ impl UiPanel {
                 x: 14.0,
                 y: ry + 1.0,
                 w: 334.0,
-                h: 41.0,
+                h: 33.0,
                 target,
             });
         }
@@ -1354,6 +1517,31 @@ impl UiPanel {
             w += font.metrics(ch, px).advance_width;
         }
         w / self.dpi
+    }
+
+    fn draw_text_centered_y(
+        &mut self,
+        text: &str,
+        x: f32,
+        box_y: f32,
+        box_h: f32,
+        size_logical: f32,
+        bold: bool,
+        rgba: [u8; 4],
+        clip: Option<SkRect>,
+    ) {
+        let Some(font) = self.fonts.get(bold) else {
+            return;
+        };
+        let px_size = size_logical * self.dpi;
+        let cap_h = font.metrics('H', px_size).height as f32;
+        let ascent = font
+            .horizontal_line_metrics(px_size)
+            .map(|m| m.ascent)
+            .unwrap_or(px_size * 0.8);
+        let baseline_px = (box_y + box_h * 0.5) * self.dpi + cap_h * 0.5;
+        let top_y = (baseline_px - ascent) / self.dpi;
+        self.draw_text(text, x, top_y, size_logical, bold, rgba, clip);
     }
 
     fn draw_text(
@@ -1694,6 +1882,62 @@ fn truncate_text(s: &str, max_chars: usize) -> String {
     } else {
         collected
     }
+}
+
+pub const NUDGE_LOGICAL_W: f32 = 224.0;
+pub const NUDGE_LOGICAL_H: f32 = 54.0;
+
+/// Renders a matching dark-lavender break-reminder pill popup ("Stretch & drink water!")
+/// using the exact same palette, typography, and SVG icon pipeline as the Settings Panel.
+pub fn render_break_nudge(dpi: f32) -> Pixmap {
+    let dpi = dpi.clamp(1.0, 3.0);
+    let w = (NUDGE_LOGICAL_W * dpi).round() as u32;
+    let h = (NUDGE_LOGICAL_H * dpi).round() as u32;
+    let mut ui = UiPanel {
+        pixels: Pixmap::new(w, h).expect("nudge pixmap"),
+        dpi,
+        tab: Tab::Stats,
+        gear_slot: GearSlot::Hat,
+        editing_cat: None,
+        stats_cat: None,
+        undo_outfit: None,
+        scroll_y: 0.0,
+        max_scroll: 0.0,
+        hover: None,
+        hits: Vec::new(),
+        cats: Vec::new(),
+        gear_items: Vec::new(),
+        fonts: FontSet::load_embedded(),
+        icon_cache: HashMap::new(),
+        thumb_cache: HashMap::new(),
+        dirty: false,
+    };
+    ui.fill_round_rect(
+        1.0,
+        1.0,
+        NUDGE_LOGICAL_W - 2.0,
+        NUDGE_LOGICAL_H - 2.0,
+        16.0,
+        C_BASE,
+        None,
+    );
+    ui.stroke_round_rect(
+        1.0,
+        1.0,
+        NUDGE_LOGICAL_W - 2.0,
+        NUDGE_LOGICAL_H - 2.0,
+        16.0,
+        1.5,
+        C_PINK,
+        None,
+    );
+    // Mint droplet badge
+    ui.fill_round_rect(12.0, 13.0, 28.0, 28.0, 14.0, [0x2c, 0x3b, 0x3c, 255], None);
+    ui.draw_icon("drop", "#88dacb", 18.0, 19.0, 16.0, 16.0, None);
+    ui.draw_text("Stretch & drink water!", 48.0, 11.0, 12.5, true, C_WHITE, None);
+    ui.draw_text("45m focused · Click to dismiss", 48.0, 29.0, 10.5, false, C_MUTED, None);
+    let _ = C_MINT;
+    ui.pixels
 }
 
 #[cfg(test)]

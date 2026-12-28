@@ -45,6 +45,12 @@ pub struct Pose {
     pub hat_y: f32,
     pub petting: bool,
     pub asleep: bool,
+    pub eating: bool,
+    pub fish_visible: bool,
+    pub fish_x: f32,
+    pub fish_y: f32,
+    pub fish_rot: f32,
+    pub fish_scale: f32,
     pub vfx: f32,
 }
 // The torso and desk are unchanged across most mouse and typing frames.
@@ -190,6 +196,11 @@ impl Painter {
             paw_y: [0.; 2],
             rot: [0.; 2],
             squish: [0.; 2],
+            fish_visible: false,
+            fish_x: 0.,
+            fish_y: 0.,
+            fish_rot: 0.,
+            fish_scale: 0.,
             vfx: 0.,
             ..p
         };
@@ -355,8 +366,25 @@ impl Painter {
         if let Some(prop) = &o.prop {
             self.layer(&format!("prop/{prop}"), id, 1.)
         }
-        // Calm micro-VFX: 2 soft floating hearts on petting, 2 gentle "z Z" on sleep.
-        if p.petting {
+        // Interactive fish treat (falling on right, resting on ground, dragged by cursor, or chomping into mouth).
+        // `vfx/fish` is centered at viewBox (114, 24) in 0..222 x 0..124 coordinates.
+        if p.fish_visible && p.fish_scale > 0.04 {
+            self.layer(
+                "vfx/fish",
+                at(
+                    114.,
+                    24.,
+                    p.fish_x - 114.,
+                    p.fish_y - 24.,
+                    p.fish_rot,
+                    p.fish_scale,
+                    p.fish_scale,
+                ),
+                1.0,
+            );
+        }
+        // Calm micro-VFX: 2 soft floating hearts on petting or after eating, 2 gentle "z Z" on sleep.
+        if p.petting || p.eating {
             let p1 = (p.vfx * 0.45) % 1.0;
             let p2 = (p.vfx * 0.45 + 0.5) % 1.0;
             let a1 = (p1 * std::f32::consts::PI).sin() * 0.92;

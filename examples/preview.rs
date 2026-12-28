@@ -19,29 +19,12 @@ const PINK: [u8; 4] = [0xff, 0xab, 0xc4, 255];
 const LILAC: [u8; 4] = [0xc5, 0xb5, 0xff, 255];
 
 fn load_font(bold: bool) -> Option<Font> {
-    let paths: &[&str] = if bold {
-        &[
-            r"C:\Windows\Fonts\segoeuib.ttf",
-            r"C:\Windows\Fonts\arialbd.ttf",
-            "/System/Library/Fonts/SFNS.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        ]
+    let bytes: &[u8] = if bold {
+        include_bytes!("../assets/fonts/Fredoka-Bold.ttf")
     } else {
-        &[
-            r"C:\Windows\Fonts\segoeui.ttf",
-            r"C:\Windows\Fonts\arial.ttf",
-            "/System/Library/Fonts/SFNS.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        ]
+        include_bytes!("../assets/fonts/Fredoka-Medium.ttf")
     };
-    for p in paths {
-        if let Ok(b) = std::fs::read(p) {
-            if let Ok(f) = Font::from_bytes(b, FontSettings::default()) {
-                return Some(f);
-            }
-        }
-    }
-    None
+    Font::from_bytes(bytes, FontSettings::default()).ok()
 }
 
 fn fill_rrect(pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, rgba: [u8; 4]) {
@@ -361,10 +344,27 @@ fn render_panel_preview() {
     for _ in 0..3 {
         engine.record_nap("bongo_classic");
     }
+    for _ in 0..6 {
+        engine.record_treat("bongo_classic");
+    }
+    for _ in 0..2 {
+        engine.record_treat("popcat");
+    }
 
     let mut ui = UiPanel::new(2.0);
     ui.render(&engine.snapshot());
     ui.pixels.save_png("docs/panel.png").unwrap();
+}
+
+fn render_app_icons() {
+    let svg = include_str!("../assets/icon.svg");
+    let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
+    for (size, out) in [(64u32, "assets/tray.png"), (256u32, "target/icon_256.png")] {
+        let mut pm = Pixmap::new(size, size).unwrap();
+        let s = size as f32 / 64.0;
+        resvg::render(&tree, Transform::from_scale(s, s), &mut pm.as_mut());
+        pm.save_png(out).unwrap();
+    }
 }
 
 fn main() {
@@ -373,5 +373,6 @@ fn main() {
     render_cats_poster(&bold, &regular);
     render_gear_poster(&bold, &regular);
     render_panel_preview();
-    println!("Generated docs/cats.png, docs/gear.png, docs/panel.png");
+    render_app_icons();
+    println!("Generated docs/cats.png, docs/gear.png, docs/panel.png, assets/tray.png");
 }

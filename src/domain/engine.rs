@@ -99,6 +99,12 @@ impl CompanionEngine {
         *entry = entry.saturating_add(1);
     }
 
+    pub fn record_treat(&mut self, cat_id: &str) {
+        self.today.treats = self.today.treats.saturating_add(1);
+        let entry = self.today.cat_treats.entry(cat_id.to_string()).or_insert(0);
+        *entry = entry.saturating_add(1);
+    }
+
     pub fn set_smart_focus_consent(&mut self, consent: SmartFocusConsent) -> EngineSnapshot {
         self.profile.settings.smart_focus_consent = consent;
         self.snapshot()

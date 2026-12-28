@@ -102,9 +102,15 @@ pub struct UserSettings {
     pub cat_outfits: BTreeMap<String, CatOutfit>,
     #[serde(default)]
     pub auto_start: bool,
+    #[serde(default = "default_break_reminder")]
+    pub break_reminder: bool,
 }
 
 fn default_follow_cursor() -> bool {
+    true
+}
+
+fn default_break_reminder() -> bool {
     true
 }
 
@@ -130,6 +136,7 @@ impl Default for UserSettings {
             active_cats: Vec::new(),
             cat_outfits: BTreeMap::new(),
             auto_start: false,
+            break_reminder: default_break_reminder(),
         }
     }
 }
@@ -156,9 +163,13 @@ pub struct DailyStats {
     #[serde(default)]
     pub naps: u64,
     #[serde(default)]
+    pub treats: u64,
+    #[serde(default)]
     pub cat_pets: BTreeMap<String, u64>,
     #[serde(default)]
     pub cat_naps: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub cat_treats: BTreeMap<String, u64>,
     pub active_seconds: u32,
     pub longest_streak_seconds: u32,
     pub category_seconds: CategorySeconds,
@@ -176,8 +187,10 @@ impl DailyStats {
             distance_px: 0,
             pets: 0,
             naps: 0,
+            treats: 0,
             cat_pets: BTreeMap::new(),
             cat_naps: BTreeMap::new(),
+            cat_treats: BTreeMap::new(),
             active_seconds: 0,
             longest_streak_seconds: 0,
             category_seconds: CategorySeconds::default(),

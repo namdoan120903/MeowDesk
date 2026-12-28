@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use gtk::gdk::prelude::MonitorExt;
 use x11::xlib;
 
 use crate::domain::types::{InputDelta, SmartFocusConsent, WorkCategory};

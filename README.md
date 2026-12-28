@@ -35,12 +35,6 @@ Zero WebView · Zero Electron · **1 Process** · **~3 MB RAM** · **0% Idle CPU
   <img src="docs/cats.png" alt="All 9 MeoDesk cats" width="840" />
 </p>
 
-## 🎩 All 34 Accessories
-
-<p align="center">
-  <img src="docs/gear.png" alt="All 34 MeoDesk accessories" width="840" />
-</p>
-
 ---
 
 ## 📦 Download
