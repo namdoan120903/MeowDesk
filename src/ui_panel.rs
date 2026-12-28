@@ -543,26 +543,26 @@ impl UiPanel {
 
         // 1. Header
         self.draw_svg("paw", ICON_PAW, 16.0, 11.0, 23.0, 23.0, None);
-        self.draw_text_centered_y("MeoDesk", 47.0, 10.0, 26.0, 18.0, true, C_WHITE, None);
+        self.draw_text_centered_y("MeoDesk", 47.0, 10.0, 26.0, 20.0, true, C_WHITE, None);
 
         // Quick Hide pill button next to Close X
         let hide_hover = self.hover == Some(HitTarget::HideCats);
         self.fill_round_rect(
-            248.0,
+            246.0,
             10.0,
-            64.0,
+            66.0,
             26.0,
             13.0,
             if hide_hover { C_RULE } else { C_CHIP_ACTIVE },
             None,
         );
-        self.stroke_round_rect(248.5, 10.5, 63.0, 25.0, 13.0, 1.0, C_PINK, None);
-        self.draw_icon("eye_off", "#ffabc4", 256.0, 16.0, 14.0, 14.0, None);
-        self.draw_text_centered_y("Hide", 274.0, 10.0, 26.0, 11.5, true, C_PINK, None);
+        self.stroke_round_rect(246.5, 10.5, 65.0, 25.0, 13.0, 1.0, C_PINK, None);
+        self.draw_icon("eye_off", "#ffabc4", 254.0, 16.0, 14.0, 14.0, None);
+        self.draw_text_centered_y("Hide", 272.0, 10.0, 26.0, 12.5, true, C_PINK, None);
         self.hits.push(HitBox {
-            x: 248.0,
+            x: 246.0,
             y: 10.0,
-            w: 64.0,
+            w: 66.0,
             h: 26.0,
             target: HitTarget::HideCats,
         });
@@ -599,11 +599,11 @@ impl UiPanel {
             }
             let fg = if selected { C_PINK_INK } else { C_MUTED };
             let hex = if selected { "#361f32" } else { "#c3bbd3" };
-            let text_w = self.measure_text(label, 12.0, true);
+            let text_w = self.measure_text(label, 13.0, true);
             let total_w = 15.0 + 5.0 + text_w;
             let sx = tx + (tw - total_w) * 0.5;
             self.draw_icon(ico, hex, sx, 58.5, 15.0, 15.0, None);
-            self.draw_text_centered_y(label, sx + 20.0, 50.0, 32.0, 12.0, true, fg, None);
+            self.draw_text_centered_y(label, sx + 20.0, 50.0, 32.0, 13.0, true, fg, None);
             self.hits.push(HitBox {
                 x: tx,
                 y: 50.0,
@@ -658,45 +658,45 @@ impl UiPanel {
                 } else {
                     C_TILE
                 };
-                self.fill_round_rect(cx, 94.0, chip_w, 24.0, 9.0, bg, None);
+                self.fill_round_rect(cx, 93.0, chip_w, 27.0, 10.0, bg, None);
                 let text = truncate_text(&label, 9);
-                let lw = self.measure_text(&text, 11.0, true);
+                let lw = self.measure_text(&text, 12.5, true);
                 self.draw_text_centered_y(
                     &text,
                     cx + (chip_w - lw) * 0.5,
-                    94.0,
-                    24.0,
-                    11.0,
+                    93.0,
+                    27.0,
+                    12.5,
                     true,
                     if is_sel { C_PINK } else { C_MUTED },
                     None,
                 );
                 self.hits.push(HitBox {
                     x: cx,
-                    y: 94.0,
+                    y: 93.0,
                     w: chip_w,
-                    h: 24.0,
+                    h: 27.0,
                     target,
                 });
             }
-            card_y = 124.0;
+            card_y = 126.0;
         }
 
         let card_x = 14.0;
         let card_w = 334.0;
-        let card_h = 146.0;
+        let card_h = 150.0;
 
         // Outer stats card
         self.fill_round_rect(card_x, card_y, card_w, card_h, 15.0, C_TILE, None);
 
-        // Top night-desk gradient banner (100px tall, top corners rounded)
-        self.fill_top_round_gradient(card_x, card_y, card_w, 100.0, 15.0, C_SKY_0, C_SKY_1);
-        self.draw_svg("sky", ICON_SKY, card_x, card_y, card_w, 100.0, None);
+        // Top night-desk gradient banner (98px tall, top corners rounded)
+        self.fill_top_round_gradient(card_x, card_y, card_w, 98.0, 15.0, C_SKY_0, C_SKY_1);
+        self.draw_svg("sky", ICON_SKY, card_x, card_y, card_w, 98.0, None);
 
         // Active today text
-        self.draw_text("Active today", card_x + 18.0, card_y + 22.0, 13.0, true, C_SOFT_LAV, None);
+        self.draw_text("Active today", card_x + 18.0, card_y + 18.0, 14.5, true, C_SOFT_LAV, None);
         let dur = format_duration(snap.today.active_seconds);
-        self.draw_text(&dur, card_x + 18.0, card_y + 44.0, 29.0, true, C_WHITE, None);
+        self.draw_text(&dur, card_x + 18.0, card_y + 42.0, 33.0, true, C_WHITE, None);
 
         // Live cat portrait on right side of night-desk (click to drop a fish treat!)
         let cat_id = self
@@ -705,7 +705,7 @@ impl UiPanel {
             .unwrap_or_else(|| active[0].clone());
         let outfit = outfit_for_cat(snap, &cat_id);
         let portrait_x = card_x + card_w - 153.0;
-        let portrait_y = card_y + 10.0;
+        let portrait_y = card_y + 9.0;
         let portrait_hover = self.hover == Some(HitTarget::FeedCat);
         self.draw_cat_thumb(
             &cat_id,
@@ -734,7 +734,7 @@ impl UiPanel {
             ),
             None => (snap.today.pets, snap.today.naps, snap.today.treats),
         };
-        let cy = card_y + 100.0;
+        let cy = card_y + 98.0;
         let col_w = card_w / 5.0;
         let counters = [
             ("keys", "#ffabc4", format_compact(snap.today.keys), "keys"),
@@ -746,21 +746,21 @@ impl UiPanel {
         for (i, (ico, hex, val, label)) in counters.iter().enumerate() {
             let cx = card_x + i as f32 * col_w;
             if i > 0 {
-                self.fill_rect(cx.round(), cy + 11.0, 1.0, 24.0, C_DIVIDER, None);
+                self.fill_rect(cx.round(), cy + 12.0, 1.0, 28.0, C_DIVIDER, None);
             }
-            let vw = self.measure_text(val, 11.5, true);
-            let top_w = 13.0 + 3.0 + vw;
+            let vw = self.measure_text(val, 13.5, true);
+            let top_w = 14.0 + 3.5 + vw;
             let sx = cx + (col_w - top_w) * 0.5;
-            self.draw_icon(ico, hex, sx, cy + 8.0, 13.0, 13.0, None);
-            self.draw_text_centered_y(val, sx + 16.0, cy + 6.0, 17.0, 11.5, true, C_WHITE, None);
+            self.draw_icon(ico, hex, sx, cy + 8.0, 14.0, 14.0, None);
+            self.draw_text_centered_y(val, sx + 17.5, cy + 6.0, 18.0, 13.5, true, C_WHITE, None);
 
-            let lw = self.measure_text(label, 10.0, false);
+            let lw = self.measure_text(label, 11.5, false);
             self.draw_text_centered_y(
                 label,
                 cx + (col_w - lw) * 0.5,
-                cy + 25.0,
-                16.0,
-                10.0,
+                cy + 27.0,
+                18.0,
+                11.5,
                 false,
                 C_MUTED,
                 None,
@@ -768,15 +768,15 @@ impl UiPanel {
         }
 
         // App activity section
-        let ay = card_y + card_h + 14.0;
-        self.draw_text("App activity", 17.0, ay, 15.0, true, C_WHITE, None);
+        let ay = card_y + card_h + 12.0;
+        self.draw_text("App activity", 17.0, ay, 16.5, true, C_WHITE, None);
 
         if snap.settings.smart_focus_consent != SmartFocusConsent::Granted {
             self.draw_text(
                 "See time spent in each app. Only app names and durations",
                 17.0,
-                ay + 24.0,
-                12.5,
+                ay + 25.0,
+                13.0,
                 false,
                 C_MUTED,
                 None,
@@ -784,16 +784,16 @@ impl UiPanel {
             self.draw_text(
                 "are saved on this device.",
                 17.0,
-                ay + 41.0,
-                12.5,
+                ay + 43.0,
+                13.0,
                 false,
                 C_MUTED,
                 None,
             );
 
             let btn_x = 17.0;
-            let btn_y = ay + 64.0;
-            let btn_w = 138.0;
+            let btn_y = ay + 66.0;
+            let btn_w = 152.0;
             let btn_h = 34.0;
             let hovered = self.hover == Some(HitTarget::EnableAppTracking);
             self.fill_round_rect(
@@ -805,13 +805,13 @@ impl UiPanel {
                 if hovered { C_LILAC_HOVER } else { C_LILAC },
                 None,
             );
-            let lw = self.measure_text("Enable app tracking", 12.0, true);
+            let lw = self.measure_text("Enable app tracking", 13.0, true);
             self.draw_text_centered_y(
                 "Enable app tracking",
                 btn_x + (btn_w - lw) * 0.5,
                 btn_y,
                 btn_h,
-                12.0,
+                13.0,
                 true,
                 C_BASE,
                 None,
@@ -838,8 +838,8 @@ impl UiPanel {
                 self.draw_text(
                     "Your most used apps will appear here as you work.",
                     17.0,
-                    ay + 24.0,
-                    12.5,
+                    ay + 25.0,
+                    13.0,
                     false,
                     C_MUTED,
                     None,
@@ -847,27 +847,27 @@ impl UiPanel {
             } else {
                 let total: u32 = entries.iter().map(|(_, s)| *s).sum::<u32>().max(1);
                 for (idx, (name, secs)) in entries.into_iter().enumerate() {
-                    let ry = ay + 24.0 + idx as f32 * 23.0;
-                    let label = truncate_text(name, 16);
-                    self.draw_text(&label, 17.0, ry, 12.0, false, C_WHITE, None);
+                    let ry = ay + 25.0 + idx as f32 * 23.0;
+                    let label = truncate_text(name, 14);
+                    self.draw_text(&label, 17.0, ry, 13.5, false, C_WHITE, None);
 
-                    let bar_x = 136.0;
-                    let bar_w = 148.0;
-                    self.fill_round_rect(bar_x, ry + 5.0, bar_w, 6.0, 3.0, C_RULE, None);
+                    let bar_x = 138.0;
+                    let bar_w = 140.0;
+                    self.fill_round_rect(bar_x, ry + 6.0, bar_w, 6.5, 3.25, C_RULE, None);
                     let pct = (secs as f32 / total as f32).clamp(0.03, 1.0);
                     self.fill_round_rect(
                         bar_x,
-                        ry + 5.0,
+                        ry + 6.0,
                         (bar_w * pct).max(6.0),
-                        6.0,
-                        3.0,
+                        6.5,
+                        3.25,
                         C_BAR_TONES[idx % C_BAR_TONES.len()],
                         None,
                     );
 
                     let dur_s = format_duration(secs);
-                    let dw = self.measure_text(&dur_s, 12.0, false);
-                    self.draw_text(&dur_s, 345.0 - dw, ry, 12.0, false, C_MUTED, None);
+                    let dw = self.measure_text(&dur_s, 13.0, false);
+                    self.draw_text(&dur_s, 345.0 - dw, ry + 0.5, 13.0, false, C_MUTED, None);
                 }
             }
         }
@@ -921,22 +921,22 @@ impl UiPanel {
                 clip,
             );
 
-            let nw = self.measure_text(&cat.name, 13.0, true);
+            let nw = self.measure_text(&cat.name, 14.0, true);
             self.draw_text(
                 &cat.name,
                 x + (card_w - nw) * 0.5,
-                y + 72.0,
-                13.0,
+                y + 70.0,
+                14.0,
                 true,
                 if selected { C_PINK } else { C_WHITE },
                 clip,
             );
-            let tw = self.measure_text(&cat.tagline, 11.0, false);
+            let tw = self.measure_text(&cat.tagline, 12.0, false);
             self.draw_text(
                 &cat.tagline,
                 x + (card_w - tw) * 0.5,
-                y + 90.0,
-                11.0,
+                y + 89.0,
+                12.0,
                 false,
                 C_MUTED,
                 clip,
@@ -1014,8 +1014,8 @@ impl UiPanel {
             46.0,
             None,
         );
-        self.draw_text("Styling", 104.0, 102.0, 11.0, false, C_MUTED, None);
-        self.draw_text(&gear_cat.name, 104.0, 118.0, 15.0, true, C_WHITE, None);
+        self.draw_text("Styling", 104.0, 100.0, 12.0, false, C_MUTED, None);
+        self.draw_text(&gear_cat.name, 104.0, 116.0, 16.5, true, C_WHITE, None);
 
         // Undo + Random buttons on right side of Styling row
         let can_undo = self
@@ -1059,8 +1059,8 @@ impl UiPanel {
             if rand_hover { C_LILAC_HOVER } else { C_LILAC },
             None,
         );
-        self.draw_icon("dice", "#211e2b", rx + 10.0, ry + 7.0, 14.0, 14.0, None);
-        self.draw_text_centered_y("Random", rx + 29.0, ry, rh, 11.5, true, C_BASE, None);
+        self.draw_icon("dice", "#211e2b", rx + 9.0, ry + 7.0, 14.0, 14.0, None);
+        self.draw_text_centered_y("Random", rx + 27.0, ry, rh, 12.5, true, C_BASE, None);
         self.hits.push(HitBox {
             x: rx,
             y: ry,
@@ -1129,13 +1129,13 @@ impl UiPanel {
             } else if hovered {
                 self.fill_round_rect(sx, y_cursor, sub_w, 28.0, 10.0, C_RULE, None);
             }
-            let lw = self.measure_text(slot.label(), 12.0, true);
+            let lw = self.measure_text(slot.label(), 13.0, true);
             self.draw_text_centered_y(
                 slot.label(),
                 sx + (sub_w - lw) * 0.5,
                 y_cursor,
                 28.0,
-                12.0,
+                13.0,
                 true,
                 if is_sel { C_PINK } else { C_MUTED },
                 None,
@@ -1217,13 +1217,13 @@ impl UiPanel {
                 clip,
             );
 
-            let label = truncate_text(&name, 14);
-            let lw = self.measure_text(&label, 11.5, true);
+            let label = truncate_text(&name, 13);
+            let lw = self.measure_text(&label, 12.5, true);
             self.draw_text(
                 &label,
                 x + (card_w - lw) * 0.5,
-                y + 62.0,
-                11.5,
+                y + 61.0,
+                12.5,
                 true,
                 if selected { C_PINK } else { C_WHITE },
                 clip,
@@ -1252,8 +1252,8 @@ impl UiPanel {
 
         // Row 1: Cat size (y = 94..148)
         let r1 = 94.0;
-        self.draw_text("Cat size", 18.0, r1 + 8.0, 13.0, true, C_WHITE, None);
-        self.draw_text("Size on your desktop", 18.0, r1 + 26.0, 11.5, false, C_MUTED, None);
+        self.draw_text("Cat size", 18.0, r1 + 7.0, 14.0, true, C_WHITE, None);
+        self.draw_text("Size on your desktop", 18.0, r1 + 26.0, 12.0, false, C_MUTED, None);
         self.fill_round_rect(236.0, r1 + 10.0, 110.0, 34.0, 12.0, C_TAB_BG, None);
         let scales = [(1.0f32, "S"), (1.25f32, "M"), (1.5f32, "L")];
         for (i, (val, label)) in scales.iter().enumerate() {
@@ -1266,13 +1266,13 @@ impl UiPanel {
             } else if hovered {
                 self.fill_round_rect(bx, r1 + 13.0, 34.0, 28.0, 9.0, C_RULE, None);
             }
-            let lw = self.measure_text(label, 12.0, true);
+            let lw = self.measure_text(label, 13.0, true);
             self.draw_text_centered_y(
                 label,
                 bx + (34.0 - lw) * 0.5,
                 r1 + 13.0,
                 28.0,
-                12.0,
+                13.0,
                 true,
                 if active { C_BASE } else { C_WHITE },
                 None,
@@ -1289,8 +1289,8 @@ impl UiPanel {
         // Row 2: Desk theme (y = 148..224)
         let r2 = 148.0;
         self.fill_rect(14.0, r2, 334.0, 1.0, C_RULE, None);
-        self.draw_text("Desk theme", 18.0, r2 + 8.0, 13.0, true, C_WHITE, None);
-        self.draw_text("Match each cat or pick one", 18.0, r2 + 25.0, 11.5, false, C_MUTED, None);
+        self.draw_text("Desk theme", 18.0, r2 + 7.0, 14.0, true, C_WHITE, None);
+        self.draw_text("Match each cat or pick one", 18.0, r2 + 25.0, 12.0, false, C_MUTED, None);
         self.fill_round_rect(16.0, r2 + 43.0, 330.0, 34.0, 12.0, C_TAB_BG, None);
         let themes = [
             (None, "Auto"),
@@ -1314,13 +1314,13 @@ impl UiPanel {
             } else if hovered {
                 self.fill_round_rect(bx, r2 + 46.0, bw, 28.0, 9.0, C_RULE, None);
             }
-            let lw = self.measure_text(label, 11.5, true);
+            let lw = self.measure_text(label, 12.5, true);
             self.draw_text_centered_y(
                 label,
                 bx + (bw - lw) * 0.5,
                 r2 + 46.0,
                 28.0,
-                11.5,
+                12.5,
                 true,
                 if active { C_BASE } else { C_WHITE },
                 None,
@@ -1375,8 +1375,8 @@ impl UiPanel {
             if hovered {
                 self.fill_round_rect(14.0, ry + 2.0, 334.0, 31.0, 8.0, [0x2a, 0x26, 0x36, 255], None);
             }
-            self.draw_text(title, 18.0, ry + 4.0, 12.0, true, C_WHITE, None);
-            self.draw_text(sub, 18.0, ry + 18.0, 10.5, false, C_MUTED, None);
+            self.draw_text(title, 18.0, ry + 3.0, 13.0, true, C_WHITE, None);
+            self.draw_text(sub, 18.0, ry + 18.0, 11.5, false, C_MUTED, None);
 
             // Pill toggle (36x20)
             let tx = 308.0;
