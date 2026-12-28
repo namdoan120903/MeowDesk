@@ -3,7 +3,7 @@
 use std::{
     collections::BTreeMap,
     io,
-    sync::mpsc,
+    sync::{mpsc, Arc},
     time::{Duration, Instant},
 };
 
@@ -33,9 +33,9 @@ use tao::platform::macos::{ActivationPolicy, EventLoopExtMacOS, WindowBuilderExt
 #[cfg(target_os = "linux")]
 use tao::platform::unix::WindowBuilderExtUnix;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum UserEvent {
-    TrayMenu,
+    TrayMenu(tray_icon::menu::MenuId),
 }
 
 fn date() -> String {
@@ -71,7 +71,7 @@ mod native_surface {
     use core_graphics::image::CGImage;
     use foreign_types_shared::ForeignType;
     use objc2::msg_send;
-    use objc2::runtime::AnyObject;
+    use objc2::runtime::{AnyObject, Bool};
     use std::sync::Arc;
     use tao::platform::macos::WindowExtMacOS;
     use tao::window::Window;
@@ -83,7 +83,7 @@ mod native_surface {
             unsafe {
                 let ns_view = window.ns_view() as *mut AnyObject;
                 if !ns_view.is_null() {
-                    let _: () = msg_send![ns_view, setWantsLayer: true];
+                    let _: () = msg_send![ns_view, setWantsLayer: Bool::YES];
                 }
             }
             Self
@@ -444,9 +444,9 @@ impl TrayState {
         }
         let tray = builder.build().ok()?;
 
-        MenuEvent::set_event_handler(Some(move |_| {
-            let _ = proxy.send_event(UserEvent::TrayMenu);
-        }));
+        MenuEvent::set_event_handler(Some(Arc::new(move |ev| {
+            let _ = proxy.send_event(UserEvent::TrayMenu(ev.id));
+        })));
 
         Some(Self {
             _tray: tray,
@@ -661,54 +661,55 @@ pub fn run() -> io::Result<()> {
                     }
                 }
             }
-            Event::UserEvent(UserEvent::TrayMenu) => {
-                while let Ok(ev) = MenuEvent::receiver().try_recv() {
-                    if let Some(t) = &tray {
-                        let mut s = engine.profile().settings.clone();
-                        if ev.id == t.open_id {
-                            if panel.as_ref().is_some_and(|p| p.visible) {
-                                if let Some(p) = &mut panel {
-                                    p.hide();
-                                }
-                            } else {
-                                open_anchor = Some(0);
-                                if s.ghost_lock {
-                                    s.ghost_lock = false;
-                                    reset = true;
-                                }
-                            }
-                        } else if ev.id == t.reset_id {
-                            positions.clear();
-                            reset = true;
-                        } else if ev.id == *t.ghost_item.id() {
-                            s.ghost_lock = !s.ghost_lock;
+            Event::UserEvent(UserEvent::TrayMenu(id)) => {
+                if let Some(t) = &tray {
+                    let mut s = engine.profile().settings.clone();
+                    let mut changed = true;
+                    if id == t.open_id {
+                        if panel.as_ref().is_some_and(|p| p.visible) {
                             if let Some(p) = &mut panel {
                                 p.hide();
                             }
-                            reset = true;
-                        } else if ev.id == *t.focus_item.id() {
-                            s.smart_focus_consent =
-                                if s.smart_focus_consent == SmartFocusConsent::Granted {
-                                    SmartFocusConsent::Denied
-                                } else {
-                                    SmartFocusConsent::Granted
-                                };
-                        } else if ev.id == *t.sound_item.id() {
-                            s.sound_enabled = !s.sound_enabled;
-                        } else if ev.id == t.corner_id {
-                            s.corner = if s.corner == CornerAnchor::BottomLeft {
-                                CornerAnchor::BottomRight
-                            } else {
-                                CornerAnchor::BottomLeft
-                            };
-                            positions.clear();
-                            reset = true;
-                        } else if ev.id == t.quit_id {
-                            *control_flow = ControlFlow::Exit;
-                            return;
                         } else {
-                            continue;
+                            open_anchor = Some(0);
+                            if s.ghost_lock {
+                                s.ghost_lock = false;
+                                reset = true;
+                            }
                         }
+                    } else if id == t.reset_id {
+                        positions.clear();
+                        reset = true;
+                    } else if id == *t.ghost_item.id() {
+                        s.ghost_lock = !s.ghost_lock;
+                        if let Some(p) = &mut panel {
+                            p.hide();
+                        }
+                        reset = true;
+                    } else if id == *t.focus_item.id() {
+                        s.smart_focus_consent =
+                            if s.smart_focus_consent == SmartFocusConsent::Granted {
+                                SmartFocusConsent::Denied
+                            } else {
+                                SmartFocusConsent::Granted
+                            };
+                    } else if id == *t.sound_item.id() {
+                        s.sound_enabled = !s.sound_enabled;
+                    } else if id == t.corner_id {
+                        s.corner = if s.corner == CornerAnchor::BottomLeft {
+                            CornerAnchor::BottomRight
+                        } else {
+                            CornerAnchor::BottomLeft
+                        };
+                        positions.clear();
+                        reset = true;
+                    } else if id == t.quit_id {
+                        *control_flow = ControlFlow::Exit;
+                        return;
+                    } else {
+                        changed = false;
+                    }
+                    if changed {
                         t.sync_checks(&s);
                         engine.update_settings(s);
                         let _ = save(&store, &engine);

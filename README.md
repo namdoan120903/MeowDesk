@@ -1,50 +1,75 @@
-# MeoDesk
+<div align="center">
 
-100% pure-Rust cross-platform desktop pets using transparent OS windows, `resvg`, `tiny-skia`, and `fontdue`. Zero WebView, zero Node.js, single process.
+# 🐾 MeoDesk
 
-![Desktop pet](docs/current.png)
+**Tiny bongo-cat desktop buddies written in 100% pure Rust.**  
+Zero WebView · Zero Electron · **1 Process** · **~3 MB RAM** · **0% Idle CPU**
 
-## Build and run
+[![Windows](https://img.shields.io/badge/Windows-1_standalone_.exe-ffabc4?style=flat-square&logo=windows)](#download)
+[![macOS](https://img.shields.io/badge/macOS-arm64_%2F_x64-c5b5ff?style=flat-square&logo=apple)](#download)
+[![Ubuntu](https://img.shields.io/badge/Ubuntu-x64-88dacb?style=flat-square&logo=ubuntu)](#download)
+[![Rust](https://img.shields.io/badge/100%25_Rust-resvg_%2B_tiny--skia-ffd197?style=flat-square&logo=rust)](#build--run)
 
-### Windows x64
-Install the Rust toolchain and a Windows linker:
-```powershell
-cargo test --locked
-.\release.ps1
-.\target\release\meodesk.exe
-```
-`target\release\meodesk.exe` is a single standalone executable with no external runtime or DLL dependencies.
+<br/>
 
-### macOS
-Install the Rust toolchain and Xcode Command Line Tools:
+<img src="docs/current.png" alt="MeoDesk on desktop" width="280" />
+&nbsp;&nbsp;&nbsp;
+<img src="docs/panel.png" alt="MeoDesk pure-Rust settings panel" width="320" />
+
+</div>
+
+---
+
+## ✨ Why MeoDesk?
+
+- **Reacts to everything you do** — taps paws to your real keyboard zones, slides its tiny mouse with your cursor, purrs with hearts when you pet its head, and naps with `zZ` when you go AFK.
+- **Up to 4 cats at once** — mix & match 9 cats, 34 accessories, and 4 desk themes.
+- **Built-in pure-Rust HUD** — right-click any cat for instant Stats (`keys`, `clicks`, `pets`, `naps` per cat + local opt-in app activity), Cats, Gear, and Settings.
+- **Absurdly light** — ~1.9 MB binary, **1 process**, **~3.2 MB RAM** idle, **0.0% idle CPU**, zero telemetry.
+
+---
+
+## 🐱 The 9 Desk Cats
+
+<p align="center">
+  <img src="docs/cats.png" alt="All 9 MeoDesk cats" width="840" />
+</p>
+
+## 🎩 All 34 Accessories
+
+<p align="center">
+  <img src="docs/gear.png" alt="All 34 MeoDesk accessories" width="840" />
+</p>
+
+---
+
+## 📦 Download
+
+Grab the latest binary from [**Releases**](https://github.com/namdoan120903/MeowDesk/releases/latest):
+
+| OS | File | Run |
+|---|---|---|
+| **Windows x64** | `MeoDesk-Windows-x64.exe` | Double-click and go |
+| **macOS** | `MeoDesk-macOS-arm64.tar.gz` / `x64` | Extract & run `./meodesk` *(grant Input Monitoring for global keys)* |
+| **Ubuntu x64** | `MeoDesk-Ubuntu-x64.tar.gz` | Extract & run `./meodesk` |
+
+Right-click a cat to customize · Drag to move · Tray icon for click-through, sound, and quit.
+
+---
+
+## 🛠️ Build & Run
+
 ```bash
-cargo test --locked
-cargo build --release --locked
-./target/release/meodesk
-```
-> For global keyboard/mouse reactions outside the pet window, grant **Input Monitoring / Accessibility** permission in *System Settings → Privacy & Security* (without it, MeoDesk gracefully falls back to cursor tracking).
+# Windows / macOS
+cargo run --release --locked
 
-### Ubuntu / Linux
-Install GTK3, AppIndicator, and X11 dev libraries, then build:
-```bash
-sudo apt-get update
-sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libx11-dev pkg-config
-cargo test --locked
-cargo build --release --locked
-./target/release/meodesk
+# Ubuntu (install GTK3 + AppIndicator + X11 headers once)
+sudo apt install -y libgtk-3-dev libayatana-appindicator3-dev libx11-dev pkg-config
+cargo run --release --locked
 ```
 
-## Usage
+---
 
-Right-click a cat for Stats, Cats, Gear, and Settings. Drag to move. The tray menu includes click-through, local app usage tracking, sounds, position controls, and exit. App usage tracking is opt-in. The keyboard hook counts activity and maps keys to paws without storing text.
+## 📄 License
 
-Data directories:
-- **Windows:** `%LOCALAPPDATA%\MeoDeskNative`
-- **macOS:** `~/Library/Application Support/MeoDesk`
-- **Linux:** `$XDG_DATA_HOME/meodesk` (or `~/.local/share/meodesk`)
-
-## Development
-
-- `src/motion.rs` models input, expression timers, and interpolation (`tests/canvas.json` replays 14 channels over 160 steps of 16 ms).
-- `src/art.rs` composites SVG layers at the 222 × 124 viewBox. Run `cargo run --example preview` for a still catalog at `target/preview.png`.
-- `src/ui_panel.rs` renders the 4-tab Settings Panel (Stats, Cats, Gear, Settings) in pure Rust using `tiny-skia`, `resvg`, and `fontdue`.
+[MIT](LICENSE)
