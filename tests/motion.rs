@@ -13,6 +13,7 @@ fn view() -> View {
         buddy: 0,
         follow: false,
         mood: CatMood::ChillVibing,
+        focused: false,
     }
 }
 fn tap_named(name: &str) -> TapKind {
@@ -336,4 +337,112 @@ fn pudding_glows_a_little_longer_than_it_is_petted() {
         .iter()
         .any(|p| !p.petting && p.ears[0] < -3.5 && p.blush > 0.9));
     assert!(poses.last().unwrap().blush == 0.);
+}
+
+fn type_fast(c: &mut Controls, now: u64) {
+    if now.is_multiple_of(160) {
+        c.event(TapKind::LeftPaw, now);
+    }
+}
+
+#[test]
+fn brioche_does_not_doze_off_right_after_a_nap() {
+    let (mut m, mut c) = awake_cat("loaf_bread");
+    let woken = LATE + 64_000;
+    let poses = run(&mut m, &mut c, (LATE, woken), 0.016, |_, _, _| {});
+    assert!(poses.last().unwrap().asleep);
+    let time = (woken, woken + 15_000);
+    let poses = run(&mut m, &mut c, time, 0.016, |_, c, now| type_fast(c, now));
+    // The first moments are the end of the nap.
+    assert!(poses[100..].iter().all(|p| p.lift < 1.));
+}
+
+#[test]
+fn calico_ignores_scrolling_and_stops_when_the_user_types() {
+    let (mut m, mut c) = awake_cat("catjam");
+    let time = (LATE, LATE + 4_000);
+    let poses = run(&mut m, &mut c, time, 0.016, |_, c, now| {
+        if now.is_multiple_of(80) {
+            c.event(TapKind::Scroll, now);
+        }
+    });
+    assert!(poses.iter().all(|p| p.lift == 0. && p.tilt == 0.));
+
+    let start = LATE + 4_000;
+    let poses = run(
+        &mut m,
+        &mut c,
+        (start, start + 3_000),
+        0.016,
+        |_, c, now| {
+            if now < start + 1_200 {
+                c.pointer((now as i32 % 900, 300), Rect::new(0, 0, 1000, 600), now);
+            } else {
+                type_fast(c, now);
+            }
+        },
+    );
+    assert!(poses.iter().any(|p| p.lift > 4.));
+    assert!(poses[140..].iter().all(|p| p.lift == 0. && p.tilt == 0.));
+}
+
+#[test]
+fn shadow_forgets_to_play_cool_when_it_sees_a_fish() {
+    let (mut m, mut c) = awake_cat("smudge_table");
+    let time = (LATE, LATE + 1_500);
+    let poses = run(&mut m, &mut c, time, 0.016, |m, _, now| {
+        stroke(m, now);
+        if now == LATE {
+            m.feed(now);
+        }
+    });
+    assert!(poses.last().unwrap().petting);
+    assert!(m.try_grab_fish(206. / ART_W, 112. / ART_H));
+    let now = LATE + 1_504;
+    let poses = run(&mut m, &mut c, (now, now + 16), 0.016, |_, _, _| {});
+    assert_eq!(poses[0].face, Face::Sparkle);
+}
+
+#[test]
+fn picking_up_a_cat_ends_its_quirk() {
+    let (mut m, mut c) = awake_cat("bongo_classic");
+    let poses = run(&mut m, &mut c, (LATE, LATE + 1_000), 0.016, |_, _, _| {});
+    assert!(poses.last().unwrap().tilt.abs() > 5.);
+    let held = View {
+        drag: true,
+        ..view()
+    };
+    let last = (LATE + 1_000..LATE + 2_500)
+        .step_by(16)
+        .map(|now| m.step(&c, now, 0.016, held))
+        .last();
+    assert_eq!(last.unwrap().tilt, 0.);
+    let time = (LATE + 2_500, LATE + 12_500);
+    let poses = run(&mut m, &mut c, time, 0.016, |_, _, _| {});
+    assert!(poses.iter().all(|p| p.tilt == 0.));
+}
+
+#[test]
+fn quirks_are_rarer_in_deep_work() {
+    let count = |focused| {
+        let (mut m, mut c) = awake_cat("bongo_classic");
+        let mut tilts = 0;
+        let mut was = false;
+        for now in (LATE..LATE + 1_800_000).step_by(16) {
+            if now.is_multiple_of(4_000) {
+                c.event(TapKind::MouseClick, now);
+            }
+            c.settle(now);
+            let tilted = m
+                .step(&c, now, 0.016, View { focused, ..view() })
+                .tilt
+                .abs()
+                > 3.;
+            tilts += u32::from(tilted && !was);
+            was = tilted;
+        }
+        tilts
+    };
+    let (usual, focused) = (count(false), count(true));
+    assert!(focused >= 1 && focused * 2 < usual, "{focused} and {usual}");
 }

@@ -8,6 +8,8 @@ const BASE_INPUT_GRACE_SECS: u32 = 90;
 const SMART_WORK_GRACE_SECS: u32 = 180;
 /// Being away for longer than this is a break.
 pub const BREAK_RESET_IDLE_SECS: u32 = 600;
+/// Working for this long without a break is deep work.
+pub const DEEP_WORK_SECS: u32 = 3600;
 pub const DISTRACTION_NUDGE_SECS: u32 = 180;
 const DISTRACTION_DECAY_SECS: u32 = 300;
 

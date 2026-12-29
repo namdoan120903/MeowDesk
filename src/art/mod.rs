@@ -389,7 +389,17 @@ mod tests {
     fn cache_matches_fresh_frames() {
         let mut painter = Painter::new(278, 158);
         let mut gear = CatOutfit::default();
-        let names = ["popcat", "popcat", "popcat", "popcat", "bongo_classic"];
+        let names = [
+            "popcat",
+            "popcat",
+            "popcat",
+            "popcat",
+            "bongo_classic",
+            "scottish_fold",
+            "scottish_fold",
+            "scottish_fold",
+            "scottish_fold",
+        ];
         for (i, cat) in names.into_iter().enumerate() {
             if i == 2 {
                 gear.hat = Some("wizard".into());
@@ -398,6 +408,10 @@ mod tests {
                 travel: i as f32 * 7.5,
                 dx: i as f32,
                 look: if i > 2 { 1. } else { 0. },
+                tilt: [0., 4.][usize::from(i == 1 || i == 6)],
+                wheel: [0., -2.][i % 2],
+                blush: [0., 0.8][usize::from(i == 7)],
+                face: [Face::Open, Face::Sparkle][usize::from(i > 6)],
                 ..Default::default()
             };
             painter.draw(cat, &gear, pose, None);

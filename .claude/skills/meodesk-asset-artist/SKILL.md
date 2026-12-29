@@ -87,7 +87,7 @@ Verify real-world / official silhouette, anatomy, and iconic details before gene
    cargo test --locked
    cargo run --example preview reference
    ```
-2. Inspect `target/reference.png` at high resolution against this strict checklist:
+2. Inspect `target/gear.png` (every cat and every piece of gear, made by the same command) at high resolution against this strict checklist:
    - [ ] Matches the Nano Banana concept silhouette & cuteness?
    - [ ] Any floating hat, sliced ear outline, or leaked stroke color?
    - [ ] Eyes large & soulful (no creepy tiny pupils)?

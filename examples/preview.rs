@@ -1,13 +1,14 @@
 //! Draws the pictures for the README and the tray icon: cargo run --example preview
 //! Or only target/quirks.gif, to check the quirks: cargo run --example preview quirks
 //! Or only target/moments.gif and target/sparkle.png, treats and scrolling: cargo run --example preview moments
-//! Or only target/reference.png, large cats without text: cargo run --example preview reference
+//! Or only target/reference.png, large cats without text, and target/gear.png, every cat and
+//! every piece of gear: cargo run --example preview reference
 
 use fontdue::{Font, FontSettings};
 use meodesk::{
     art::{Face, Painter, Pose, ART_H, ART_W},
     domain::{
-        catalog::{cats, MAX_CATS},
+        catalog::{cats, items, GearSlot, DEFAULT_CAT_ID, MAX_CATS},
         engine::CompanionEngine,
         types::{CatMoments, CatMood, CatOutfit, DailyStats, ProfileState, SmartFocusConsent},
     },
@@ -454,6 +455,7 @@ fn render_demo(bold: &Font, regular: &Font) {
                     buddy: 0,
                     follow: true,
                     mood: CatMood::ChillVibing,
+                    focused: false,
                 },
             ));
         }
@@ -522,6 +524,12 @@ fn render_quirks(bold: &Font, regular: &Font) {
         .map(|&(cat, note)| {
             let mut controls = Controls::default();
             controls.activity = START;
+            if cat == "bongo_classic" {
+                // Mochi keeps still during fast typing, so its quirk waits for the pause.
+                for _ in 0..6 {
+                    controls.event(TapKind::LeftPaw, START);
+                }
+            }
             let painter = Painter::new(ART_W as u32, ART_H as u32);
             (cat, note, controls, Motion::new(cat, None, 7, 0), painter)
         })
@@ -574,12 +582,8 @@ fn render_quirks(bold: &Font, regular: &Font) {
                 drag: false,
                 buddy: 0,
                 follow: true,
-                // Nothing pulls a cat away from deep work, so this holds Mochi back at first.
-                mood: if *cat == "bongo_classic" && t < 3_000 {
-                    CatMood::DeepFlow
-                } else {
-                    CatMood::BongoTyping
-                },
+                mood: CatMood::BongoTyping,
+                focused: false,
             };
             let pose = motion.step(controls, now, STEP as f32 / 1000., view);
             if t % FRAME != 0 {
@@ -671,6 +675,7 @@ fn render_moments() {
                 buddy: 0,
                 follow: true,
                 mood: CatMood::BongoTyping,
+                focused: false,
             };
             let pose = motion.step(controls, now, STEP as f32 / 1000., view);
             if (now - 300) % FRAME == 0 {
@@ -721,6 +726,33 @@ fn render_reference() {
         paste(&mut sheet, &painter.pixels, x, y);
     }
     sheet.save_png("target/reference.png").unwrap();
+
+    // Every cat, then every piece of gear on the first cat.
+    let plain = cats().iter().map(|c| (c.id.as_str(), CatOutfit::default()));
+    let geared = items().iter().map(|item| {
+        let mut gear = CatOutfit::default();
+        let slot = match item.slot {
+            GearSlot::Hat => &mut gear.hat,
+            GearSlot::Glasses => &mut gear.glasses,
+            GearSlot::Collar => &mut gear.collar,
+            GearSlot::Prop => &mut gear.prop,
+        };
+        *slot = Some(item.id.clone());
+        (DEFAULT_CAT_ID, gear)
+    });
+    let all: Vec<_> = plain.chain(geared).collect();
+    const COLS: usize = 5;
+    let (w, h) = (ART_W * 1.5, ART_H * 1.5);
+    let rows = all.len().div_ceil(COLS);
+    let mut sheet = Pixmap::new(w as u32 * COLS as u32, h as u32 * rows as u32).unwrap();
+    sheet.fill(Color::from_rgba8(0xf4, 0xf1, 0xf8, 255));
+    for (i, (cat, gear)) in all.iter().enumerate() {
+        let mut painter = Painter::new(w as u32, h as u32);
+        painter.draw(cat, gear, Pose::default(), None);
+        let (x, y) = ((i % COLS) as f32 * w.floor(), (i / COLS) as f32 * h.floor());
+        paste(&mut sheet, &painter.pixels, x, y);
+    }
+    sheet.save_png("target/gear.png").unwrap();
 }
 
 fn render_app_icons() {
@@ -750,7 +782,7 @@ fn main() {
         }
         Some("reference") => {
             render_reference();
-            println!("Made target/reference.png");
+            println!("Made target/reference.png and target/gear.png");
             return;
         }
         _ => {}

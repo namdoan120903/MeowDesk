@@ -15,8 +15,8 @@ pub(super) const ART: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/asse
 /// Moving layers are rasterized at eighth-pixel steps, finer than the eye can follow.
 const PHASES: i32 = 8;
 const MAX_PHASE_BYTES: usize = 512 * 1024;
-/// Enough for one cat with all its gear and faces.
-const MAX_SPRITES: usize = 36;
+/// Enough for one cat with all its gear, faces and effects, and a little more.
+const MAX_SPRITES: usize = 44;
 
 /// A drawing at its resting place, cropped to its visible part.
 struct Sprite {
@@ -220,6 +220,14 @@ fn visible_bounds(picture: &Pixmap) -> Option<IntRect> {
 mod tests {
     use super::*;
     use resvg::tiny_skia::Color;
+
+    #[test]
+    fn everything_one_cat_needs_fits_in_the_cache() {
+        let count = |dir: &str| ART.iter().filter(|art| art.0.starts_with(dir)).count();
+        let gear = 4;
+        let needed = count("bongo_classic/") + count("desk/") + count("vfx/") + gear;
+        assert!(needed <= MAX_SPRITES, "{needed}");
+    }
 
     #[test]
     fn every_drawing_is_visible() {

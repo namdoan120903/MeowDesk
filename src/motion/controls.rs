@@ -14,6 +14,8 @@ pub struct Controls {
     down: [Option<u64>; 2],
     held: [bool; 2],
     mouse_at: Option<u64>,
+    /// When the cursor last moved. Clicks and scrolling do not count.
+    moved_at: Option<u64>,
     /// The right paw rests on the mouse instead of the keyboard.
     pub(super) on_mouse: bool,
     click_end: Option<u64>,
@@ -32,6 +34,7 @@ impl Controls {
         self.cursor = point;
         self.offset = screen_mouse_offset(point, area);
         self.activity = now;
+        self.moved_at = Some(now);
         self.mouse_at = Some(now);
         self.on_mouse = true;
     }
@@ -92,6 +95,10 @@ impl Controls {
             self.fast = false;
             self.recent.clear();
         }
+    }
+
+    pub(super) fn moved_within(&self, now: u64, time: u64) -> bool {
+        self.moved_at.is_some_and(|at| now - at < time)
     }
 
     pub(super) fn scrolling(&self, now: u64) -> bool {

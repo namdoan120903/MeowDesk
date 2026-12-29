@@ -727,6 +727,7 @@ impl Session {
                 buddy: self.buddies[i].1,
                 follow: settings.follow_cursor,
                 mood: self.engine.mood(),
+                focused: self.engine.is_deep_work(),
             };
             let pose = pet.motion.step(&self.controls, now, dt, view);
             events.push((pet.id.clone(), pose.petting, pet.motion.take_moments()));

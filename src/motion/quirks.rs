@@ -4,7 +4,7 @@
 use super::{Controls, Doing, Rng, View, BLEP};
 use crate::{
     art::{Face, Pose},
-    domain::{catalog::Quirk, types::CatMood},
+    domain::catalog::Quirk,
 };
 
 /// How long Oreo waits after the last input before it plays with the mouse.
@@ -13,6 +13,11 @@ const BORED_MS: u64 = 4_000;
 const PROUD_MS: u64 = 2_200;
 /// How long Pudding keeps glowing after being petted.
 const GLOW_MS: u64 = 2_500;
+
+/// A cat that was asleep, held or petted stays calm for this long afterwards.
+const REST_MS: u64 = 20_000;
+/// How much rarer quirks are while the user is deep in work.
+const FOCUS_FACTOR: u64 = 3;
 
 /// How often a quirk may come by itself, and how long it takes. The others are reactions.
 fn timing(quirk: Quirk) -> Option<([u64; 2], u64)> {
@@ -82,21 +87,29 @@ impl Quirks {
             || doing.waking
             || doing.celebrating
             || doing.loves_it());
-        let may_go_on = calm && (quirk != Quirk::PokeMouse || idle >= BORED_MS);
+        if !calm {
+            self.next = self.next.max(now + REST_MS);
+        }
+        let may_go_on = calm
+            && match quirk {
+                Quirk::PokeMouse => idle >= BORED_MS,
+                Quirk::Stalk => !controls.typing(),
+                _ => true,
+            };
         if self.started.is_some_and(|at| now >= at + length) || !may_go_on {
             self.started = None;
         }
-        let focused = view.mood == CatMood::DeepFlow;
         let fits = match quirk {
-            Quirk::TiltHead => !controls.fast && !doing.relaxed && !focused,
-            Quirk::Stalk => view.follow && controls.on_mouse && idle < 800 && !focused,
+            Quirk::TiltHead => !controls.fast && !doing.relaxed,
+            Quirk::Stalk => view.follow && controls.moved_within(now, 800),
             Quirk::PokeMouse => idle < BORED_MS + 6_000,
-            Quirk::DozeOff => controls.typing(),
+            Quirk::DozeOff => controls.fast,
             Quirk::PlayCool | Quirk::SleepBlep | Quirk::Melt => false,
         };
         if self.started.is_none() && may_go_on && fits && now >= self.next {
             self.started = Some(now);
-            self.next = now + length + rng.between(every);
+            let rarer = if view.focused { FOCUS_FACTOR } else { 1 };
+            self.next = now + length + rng.between(every) * rarer;
             self.side = [-1., 1.][rng.between([0, 1]) as usize];
         }
     }
@@ -110,7 +123,8 @@ impl Quirks {
             Quirk::SleepBlep if doing.asleep => goal.blep = BLEP,
             // Wakes up with a small start.
             Quirk::SleepBlep if doing.waking => goal.lift = -4.,
-            Quirk::PlayCool => {
+            // Nobody plays cool in front of a fish.
+            Quirk::PlayCool if !doing.offered_fish && !doing.eating => {
                 if self.petted_since.is_some_and(|at| now < at + PROUD_MS) {
                     goal.face = Face::Open;
                     (goal.look, goal.look_y) = (-3., -1.);

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use super::{
-    focus::{FocusTracker, DISTRACTION_NUDGE_SECS},
+    focus::{FocusTracker, DEEP_WORK_SECS, DISTRACTION_NUDGE_SECS},
     profile::normalize,
     progression::{apply_tick_xp, XpAccumulator},
     types::{
@@ -62,6 +62,11 @@ impl CompanionEngine {
 
     pub fn mood(&self) -> CatMood {
         self.mood
+    }
+
+    /// Whether the user has been working for a long time, whatever they do right now.
+    pub fn is_deep_work(&self) -> bool {
+        self.streak_seconds >= DEEP_WORK_SECS
     }
 
     /// How long the user has been working without a break.
@@ -141,7 +146,7 @@ impl CompanionEngine {
             CatMood::Celebrating
         } else if input.keys >= 3 || (input.keys > 0 && input.clicks > 0) {
             CatMood::BongoTyping
-        } else if focus.streak_seconds >= 3600 && input.scroll_ticks == 0 {
+        } else if focus.streak_seconds >= DEEP_WORK_SECS && input.scroll_ticks == 0 {
             CatMood::DeepFlow
         } else if input.scroll_ticks > 0 && input.keys == 0 {
             CatMood::ReadingFocus

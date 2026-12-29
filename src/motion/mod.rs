@@ -71,6 +71,8 @@ pub struct View {
     /// The eyes follow the cursor.
     pub follow: bool,
     pub mood: CatMood,
+    /// The user is deep in work, so quirks come less often.
+    pub focused: bool,
 }
 
 /// What the cat is doing in this frame.
