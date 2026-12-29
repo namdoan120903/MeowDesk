@@ -14,10 +14,10 @@ use windows_sys::Win32::{
             NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
         },
         WindowsAndMessaging::{
-            AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyMenu, GetCursorPos,
-            LoadIconW, PostMessageW, SetForegroundWindow, TrackPopupMenu, IDI_APPLICATION,
-            LR_DEFAULTSIZE, MF_CHECKED, MF_SEPARATOR, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-            WM_APP, WM_NULL,
+            AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu,
+            GetCursorPos, LoadIconW, PostMessageW, SetForegroundWindow, TrackPopupMenu,
+            IDI_APPLICATION, LR_DEFAULTSIZE, MF_CHECKED, MF_SEPARATOR, MF_STRING, TPM_RETURNCMD,
+            TPM_RIGHTBUTTON, WM_APP, WM_NULL,
         },
     },
 };
@@ -38,6 +38,8 @@ pub enum MenuChoice {
 
 pub struct Tray {
     data: NOTIFYICONDATAW,
+    /// True when `hIcon` was created by us and must be destroyed on drop.
+    owns_icon: bool,
 }
 
 impl Tray {
@@ -60,12 +62,13 @@ impl Tray {
                 LR_DEFAULTSIZE,
             )
         };
-        if data.hIcon.is_null() {
+        let owns_icon = !data.hIcon.is_null();
+        if !owns_icon {
             // SAFETY: a null module selects the built-in icons.
             data.hIcon = unsafe { LoadIconW(null_mut(), IDI_APPLICATION) };
         }
         copy_text(&mut data.szTip, TIP);
-        Self { data }
+        Self { data, owns_icon }
     }
 
     /// Adds the icon. Its messages go to `window`. Returns false when there is no tray.
@@ -100,6 +103,10 @@ impl Tray {
 impl Drop for Tray {
     fn drop(&mut self) {
         self.remove();
+        if self.owns_icon && !self.data.hIcon.is_null() {
+            // SAFETY: `hIcon` was created by `CreateIconFromResourceEx` and removed from the tray.
+            unsafe { DestroyIcon(self.data.hIcon) };
+        }
     }
 }
 

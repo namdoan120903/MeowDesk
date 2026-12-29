@@ -215,13 +215,17 @@ unsafe fn run_mouse_thread(shared: &HookShared) {
         null_mut(),
         null(),
     );
+    if h.is_null() {
+        return;
+    }
     let mouse = RAWINPUTDEVICE {
         usUsagePage: 1, // Generic desktop controls
         usUsage: 2,     // Mouse
         dwFlags: RIDEV_INPUTSINK,
         hwndTarget: h,
     };
-    if h.is_null() || RegisterRawInputDevices(&mouse, 1, size_of::<RAWINPUTDEVICE>() as u32) == 0 {
+    if RegisterRawInputDevices(&mouse, 1, size_of::<RAWINPUTDEVICE>() as u32) == 0 {
+        DestroyWindow(h);
         return;
     }
     // Holds u64 so every entry has the alignment that Windows requires.
@@ -253,16 +257,29 @@ unsafe fn run_mouse_thread(shared: &HookShared) {
                 break;
             }
             // Windows wrote `count` entries, each of the size given in its header.
-            let mut entry = buffer.as_ptr().cast::<RAWINPUT>();
+            let mut entry = buffer.as_ptr().cast::<u8>();
+            let end = entry.add(size_of_val(&buffer));
             for _ in 0..count {
-                let head = &(*entry).header;
-                if head.dwType == RIM_TYPEMOUSE {
-                    let state = (*entry).data.mouse.Anonymous.Anonymous;
+                let remaining = end.offset_from(entry) as usize;
+                if remaining < size_of::<RAWINPUTHEADER>() {
+                    break;
+                }
+                let raw = entry.cast::<RAWINPUT>();
+                let head = &(*raw).header;
+                // The next entry starts at the following pointer-sized boundary.
+                let Some(step) =
+                    (head.dwSize as usize).checked_next_multiple_of(size_of::<usize>())
+                else {
+                    break;
+                };
+                if step < size_of::<RAWINPUTHEADER>() || remaining < step {
+                    break;
+                }
+                if head.dwType == RIM_TYPEMOUSE && (head.dwSize as usize) >= size_of::<RAWINPUT>() {
+                    let state = (*raw).data.mouse.Anonymous.Anonymous;
                     shared.mouse_buttons(state.usButtonFlags as u32);
                 }
-                // The next entry starts at the following pointer-sized boundary.
-                let step = (head.dwSize as usize).next_multiple_of(size_of::<usize>());
-                entry = entry.byte_add(step);
+                entry = entry.add(step);
             }
         }
         shared.mouse_moved();

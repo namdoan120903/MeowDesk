@@ -25,7 +25,7 @@ use windows_sys::Win32::{
     UI::{
         Controls::WM_MOUSELEAVE,
         HiDpi::{
-            GetDpiForSystem, SetProcessDpiAwarenessContext,
+            GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
             DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         },
         Input::KeyboardAndMouse::{
@@ -38,8 +38,9 @@ use windows_sys::Win32::{
             SetForegroundWindow, SystemParametersInfoW, TranslateMessage, IDC_ARROW, IDC_HAND,
             MB_ICONERROR, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
             SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WM_ACTIVATE, WM_APP,
-            WM_CLOSE, WM_DISPLAYCHANGE, WM_ENDSESSION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-            WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WS_EX_NOACTIVATE,
+            WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_KEYDOWN, WM_LBUTTONDOWN,
+            WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE,
+            WS_EX_NOACTIVATE,
         },
     },
 };
@@ -68,6 +69,8 @@ const PET_TRAY_MENU: WPARAM = 1;
 const PET_TRAY_CLICK: WPARAM = 2;
 /// Posted to the panel or the break reminder when it should close.
 const DISMISS: u32 = WM_APP + 3;
+/// Posted to a cat window when it moves onto a monitor with a different DPI. `wParam` is the DPI.
+const PET_DPI: u32 = WM_APP + 4;
 
 const DESTROY_HIDDEN_PANEL_AFTER: Duration = Duration::from_secs(60);
 /// Set in the `wParam` of mouse messages while the main button is down.
@@ -80,6 +83,7 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 // These must not get lost, so the next round of the main loop looks at them instead.
 static TRAY_LOST: AtomicBool = AtomicBool::new(false);
 static DISPLAY_CHANGED: AtomicBool = AtomicBool::new(false);
+static SETTINGS_CHANGED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// For the few messages that need an answer before the window procedure returns.
@@ -120,6 +124,11 @@ extern "system" fn pet_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             _ => {}
         },
         WM_DISPLAYCHANGE => DISPLAY_CHANGED.store(true, Ordering::Relaxed),
+        WM_DPICHANGED => post(h, PET_DPI, w & 0xFFFF),
+        WM_SETTINGCHANGE => {
+            SETTINGS_CHANGED.store(true, Ordering::Relaxed);
+            return default_proc(h, m, w, l);
+        }
         WM_ENDSESSION if w != 0 => save_before_shutdown(),
         _ => {
             if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) {
@@ -154,6 +163,31 @@ fn system_scale() -> f32 {
     dpi as f32 / 96.
 }
 
+fn window_scale(hwnd: HWND) -> f32 {
+    // SAFETY: returns 0 only for an invalid handle.
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi > 0 {
+        dpi as f32 / 96.
+    } else {
+        system_scale()
+    }
+}
+
+fn scaled_size((w, h): (i32, i32), scale: f32) -> (u32, u32) {
+    (
+        (w as f32 * scale).round().max(1.) as u32,
+        (h as f32 * scale).round().max(1.) as u32,
+    )
+}
+
+fn clamp_to_area((x, y): (i32, i32), (w, h): (u32, u32), area: Rect) -> (i32, i32) {
+    let (w, h) = (w as i32, h as i32);
+    (
+        x.clamp(area.left, (area.right - w).max(area.left)),
+        y.clamp(area.top, (area.bottom - h).max(area.top)),
+    )
+}
+
 /// Whether the user wants animations, from the accessibility settings.
 fn animations_enabled() -> bool {
     let mut enabled = 1_i32;
@@ -170,8 +204,20 @@ struct Pet {
     state: PetState,
     window: LayeredWindow,
     art: Painter,
+    scale: f32,
     /// A new window has no picture, so it stays hidden until the first one is ready.
     painted: bool,
+}
+
+impl Pet {
+    fn rescale(&mut self, logical: (i32, i32), scale: f32) -> io::Result<()> {
+        let size = scaled_size(logical, scale);
+        self.window.resize(size)?;
+        self.art = Painter::new(size.0, size.1);
+        self.scale = scale;
+        self.state.drawn = None;
+        Ok(())
+    }
 }
 
 impl PetWindow for Pet {
@@ -240,7 +286,7 @@ impl Panel {
         area: Rect,
         engine: &CompanionEngine,
     ) -> io::Result<()> {
-        let scale = system_scale();
+        let scale = window_scale(pets[cat].window.handle());
         if (scale - self.ui.dpi()).abs() > 0.01 {
             self.ui.set_dpi(scale);
             self.window.resize(size_of_picture(self.ui.pixels()))?;
@@ -308,7 +354,7 @@ struct Nudge {
 
 impl Nudge {
     fn show(cat: &Pet, area: Rect) -> io::Result<Self> {
-        let picture = render_break_nudge(system_scale());
+        let picture = render_break_nudge(window_scale(cat.window.handle()));
         let size = size_of_picture(&picture);
         let pos = layout::nudge_origin(cat.rect(), area, size.0 as i32, size.1 as i32);
         let title = "MeowDesk · Break";
@@ -455,6 +501,9 @@ impl App {
             // A monitor may be gone, and with it the place of a cat.
             self.session.rebuild = true;
         }
+        if SETTINGS_CHANGED.swap(false, Ordering::Relaxed) {
+            self.animations = animations_enabled();
+        }
         if TRAY_LOST.swap(false, Ordering::Relaxed) && self.tray.add() {
             self.allow_click_through();
         }
@@ -480,21 +529,38 @@ impl App {
         self.pets.clear();
         self.drag = None;
         self.fish = None;
-        let (w, h) = self.session.cat_size();
-        let device = |side: i32| (side as f32 * system_scale()).round() as u32;
-        let size = (device(w), device(h));
+        let logical = self.session.cat_size();
+        let initial_scale = system_scale();
+        let size = scaled_size(logical, initial_scale);
         let places = self
             .session
             .place_cats((size.0 as i32, size.1 as i32), work_area_near);
         let mut failure = None;
         for (i, (id, pos)) in places.into_iter().enumerate() {
             match LayeredWindow::create(PET_CLASS, PET_CLASS, WS_EX_NOACTIVATE, size, pos) {
-                Ok(window) => self.pets.push(Pet {
-                    state: self.session.new_pet_state(i, id, window.rect()),
-                    window,
-                    art: Painter::new(size.0, size.1),
-                    painted: false,
-                }),
+                Ok(mut window) => {
+                    let scale = window_scale(window.handle());
+                    let (actual_size, actual_scale) = if (scale - initial_scale).abs() > 0.01 {
+                        let s = scaled_size(logical, scale);
+                        if window.resize(s).is_ok() {
+                            let area = work_area_near(window.rect()).unwrap_or(self.session.area);
+                            let clamped = clamp_to_area(pos, s, area);
+                            window.set_bounds(clamped, s);
+                            (s, scale)
+                        } else {
+                            (size, initial_scale)
+                        }
+                    } else {
+                        (size, initial_scale)
+                    };
+                    self.pets.push(Pet {
+                        state: self.session.new_pet_state(i, id, window.rect()),
+                        window,
+                        art: Painter::new(actual_size.0, actual_size.1),
+                        scale: actual_scale,
+                        painted: false,
+                    });
+                }
                 Err(e) => failure = Some(e),
             }
         }
@@ -535,6 +601,10 @@ impl App {
         if let Some(cat) = self.pets.iter().position(|p| is_target(&p.window)) {
             if msg.message == PET_EVENT {
                 self.handle_pet_event(cat, msg.wParam);
+                return true;
+            }
+            if msg.message == PET_DPI {
+                self.handle_pet_dpi(cat, msg.wParam as u32);
                 return true;
             }
             self.handle_pet_mouse(cat, msg.message, msg.wParam);
@@ -610,6 +680,37 @@ impl App {
             }
             PET_TRAY_MENU => self.open_menu = Some(self.pets[cat].window.handle()),
             _ => {}
+        }
+    }
+
+    fn handle_pet_dpi(&mut self, cat: usize, dpi: u32) {
+        if dpi == 0 {
+            return;
+        }
+        let scale = dpi as f32 / 96.;
+        let old = self.pets[cat].scale;
+        if (scale - old).abs() <= 0.01 {
+            return;
+        }
+        let logical = self.session.cat_size();
+        if self.pets[cat].rescale(logical, scale).is_ok() {
+            let size = scaled_size(logical, scale);
+            let pos = if let Some(drag) = self.drag.as_mut().filter(|d| d.cat == cat) {
+                let ratio = scale / old;
+                drag.grab = (
+                    (drag.grab.0 as f32 * ratio).round() as i32,
+                    (drag.grab.1 as f32 * ratio).round() as i32,
+                );
+                let (cx, cy) = self.session.input.cursor_pos();
+                (cx - drag.grab.0, cy - drag.grab.1)
+            } else {
+                let rect = self.pets[cat].rect();
+                let area = work_area_near(rect).unwrap_or(self.session.area);
+                clamp_to_area((rect.left, rect.top), size, area)
+            };
+            self.pets[cat].window.set_bounds(pos, size);
+            let id = self.pets[cat].state.id.clone();
+            self.session.remember_position(&id, pos);
         }
     }
 

@@ -192,6 +192,24 @@ impl LayeredWindow {
         self.pos = pos;
     }
 
+    /// Moves and resizes the window immediately, without waiting for the next `present`.
+    pub fn set_bounds(&mut self, pos: (i32, i32), size: (u32, u32)) {
+        self.pos = pos;
+        let flags = SWP_NOACTIVATE | SWP_NOZORDER;
+        // SAFETY: this type owns the window.
+        unsafe {
+            SetWindowPos(
+                self.handle,
+                null_mut(),
+                pos.0,
+                pos.1,
+                size.0 as i32,
+                size.1 as i32,
+                flags,
+            );
+        }
+    }
+
     pub fn move_to(&mut self, pos: (i32, i32)) {
         self.pos = pos;
         let flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER;

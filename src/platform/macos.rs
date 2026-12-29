@@ -158,6 +158,22 @@ impl FullscreenWatch {
     }
 }
 
+/// Escapes text for use inside an XML element.
+fn escape_xml(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Chooses whether macOS starts the app when the user signs in.
 pub fn set_auto_start(enabled: bool) -> io::Result<()> {
     let home = std::env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?;
@@ -168,6 +184,7 @@ pub fn set_auto_start(enabled: bool) -> io::Result<()> {
     }
     let exe = std::env::current_exe()?;
     std::fs::create_dir_all(&dir)?;
+    let escaped = escape_xml(&exe.to_string_lossy());
     let text = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -177,14 +194,13 @@ pub fn set_auto_start(enabled: bool) -> io::Result<()> {
   <string>com.meodesk.app</string>
   <key>ProgramArguments</key>
   <array>
-    <string>{}</string>
+    <string>{escaped}</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
 </dict>
 </plist>
-"#,
-        exe.display()
+"#
     );
     // macOS may tell the user about every change here.
     if std::fs::read_to_string(&agent).is_ok_and(|old| old == text) {
@@ -200,16 +216,23 @@ pub fn sample_foreground_app(consent: SmartFocusConsent) -> Option<AppUse> {
 }
 
 fn foreground_program() -> Option<String> {
-    let ask = |args: &[&str]| {
-        let answer = Command::new("lsappinfo").args(args).output().ok()?;
-        let text = String::from_utf8_lossy(&answer.stdout).trim().to_string();
-        (answer.status.success() && !text.is_empty()).then_some(text)
-    };
-    let id = ask(&["front"])?;
-    // The answer looks like "LSDisplayName"="Safari".
-    let info = ask(&["info", "-only", "name", &id])?;
-    let (_, name) = info.split_once('=')?;
-    Some(name.trim().trim_matches('"').to_string())
+    // SAFETY: documented AppKit/Foundation calls with matching types, on the main thread.
+    // `utf8` points into `name` and is copied before `name` is dropped.
+    unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let app: Option<Retained<AnyObject>> = msg_send![workspace, frontmostApplication];
+        let app = app?;
+        let name: Option<Retained<AnyObject>> = msg_send![&*app, localizedName];
+        let name = name?;
+        let utf8: *const std::ffi::c_char = msg_send![&*name, UTF8String];
+        if utf8.is_null() {
+            return None;
+        }
+        let text = std::ffi::CStr::from_ptr(utf8)
+            .to_string_lossy()
+            .into_owned();
+        (!text.is_empty()).then_some(text)
+    }
 }
 
 /// The paw nearest to a key, or `None` for keys in the middle.
