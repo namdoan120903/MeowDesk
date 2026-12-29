@@ -24,10 +24,16 @@ fn timing(quirk: Quirk) -> Option<([u64; 2], u64)> {
     match quirk {
         Quirk::TiltHead => Some(([60_000, 120_000], 2_200)),
         Quirk::Stalk => Some(([45_000, 90_000], 2_600)),
-        Quirk::PokeMouse => Some(([60_000, 120_000], 2_400)),
+        Quirk::PokeMouse => Some(([60_000, 120_000], 3_600)),
         Quirk::DozeOff => Some(([120_000, 240_000], 3_000)),
         Quirk::PlayCool | Quirk::SleepBlep | Quirk::Melt => None,
     }
+}
+
+/// Goes from 0 to 1 between two ages, with a soft start and end.
+fn glide(age: u64, from: u64, to: u64) -> f32 {
+    let u = (age.saturating_sub(from) as f32 / (to - from) as f32).min(1.);
+    u * u * (3. - 2. * u)
 }
 
 pub(super) struct Quirks {
@@ -159,7 +165,7 @@ impl Quirks {
                     0..=1_899 => {
                         (goal.lift, goal.stretch, goal.compress) = (5., 0.02, -0.04);
                         if age >= 900 {
-                            let left = (age / 250).is_multiple_of(2);
+                            let left = ((age - 900) / 330).is_multiple_of(2);
                             (goal.tilt, goal.tail) = if left { (-2.4, 6.) } else { (2.4, -6.) };
                         }
                     }
@@ -168,17 +174,21 @@ impl Quirks {
                 }
             }
             Quirk::PokeMouse => {
-                // Reaches over, then gives the mouse two soft pushes.
-                let push = match age {
-                    500..=799 | 1_200..=1_499 => 5.,
-                    _ => 0.,
-                };
-                if holds {
-                    goal.travel = 43. + goal.dx + push;
-                    goal.travel_y = 5. + goal.dy;
-                    (goal.look, goal.look_y) = (3., 1.6);
+                // Reaches over slowly, gives the mouse two soft pushes, and goes back. The user
+                // is likely to be reading now, so nothing here may be sudden.
+                let reach = glide(age, 0, 900) - glide(age, 2_700, length);
+                let push =
+                    |from| 5. * (glide(age, from, from + 350) - glide(age, from + 350, from + 700));
+                let push = push(1_100) + push(1_950);
+                if goal.travel == 0. {
+                    goal.travel = (43. + goal.dx) * reach;
+                    goal.travel_y = (5. + goal.dy) * reach;
                 }
+                goal.travel += push;
                 goal.dx += push;
+                // From wherever the eyes look now, which may be the pointer.
+                goal.look += (3. - goal.look) * reach;
+                goal.look_y += (1.6 - goal.look_y) * reach;
             }
             Quirk::DozeOff => {
                 // Nods off slowly, then catches itself.

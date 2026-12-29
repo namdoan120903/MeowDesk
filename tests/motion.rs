@@ -287,12 +287,18 @@ fn calico_stalks_the_cursor_and_hops() {
 #[test]
 fn scrolling_strokes_the_wheel_and_then_stops() {
     let (mut m, mut c) = awake_cat("tuxedo");
-    let poses = run(&mut m, &mut c, (LATE, LATE + 1_500), 0.016, |_, c, now| {
+    let poses = run(&mut m, &mut c, (LATE, LATE + 2_000), 0.016, |_, c, now| {
         if now < LATE + 800 && (now - LATE).is_multiple_of(80) {
             c.event(TapKind::Scroll, now);
         }
     });
     assert!(poses.iter().any(|p| p.wheel < -1.5));
+    // Slow enough to look relaxed: about two strokes a second.
+    let ups = poses
+        .windows(2)
+        .filter(|p| p[0].wheel > -1. && p[1].wheel <= -1.)
+        .count();
+    assert!((2..=3).contains(&ups), "{ups}");
     assert!(poses.iter().all(|p| !p.click));
     assert_eq!(poses.last().unwrap().wheel, 0.);
 }
@@ -300,14 +306,33 @@ fn scrolling_strokes_the_wheel_and_then_stops() {
 #[test]
 fn oreo_leaves_the_mouse_alone_as_soon_as_the_user_types() {
     let (mut m, mut c) = awake_cat("polite_ollie");
-    let time = (LATE, LATE + 4_700);
+    let time = (LATE, LATE + 5_440);
     let poses = run(&mut m, &mut c, time, 0.016, |_, _, _| {});
+    // Someone who stopped to read must not be startled.
+    assert!(poses
+        .windows(2)
+        .all(|p| (p[1].travel - p[0].travel).abs() < 2.));
     assert!(poses.last().unwrap().travel > 40.);
     assert!(poses.last().unwrap().dx > 3.);
-    let now = LATE + 4_704;
+    let now = LATE + 5_440;
     c.event(TapKind::RightPaw, now);
     let poses = run(&mut m, &mut c, (now, now + 500), 0.016, |_, _, _| {});
     assert_eq!(poses.last().unwrap().travel, 0.);
+}
+
+#[test]
+fn oreo_turns_its_eyes_to_the_mouse_slowly() {
+    let (mut m, mut c) = awake_cat("polite_ollie");
+    c.pointer((10, 540), Rect::new(0, 0, 1920, 1080), LATE);
+    let time = (LATE, LATE + 14_000);
+    let poses = run(&mut m, &mut c, time, 0.016, |_, _, _| {});
+    assert!(poses.iter().any(|p| p.travel > 40.));
+    assert!(poses.iter().any(|p| p.look > 2.));
+    let most = poses[40..]
+        .windows(11)
+        .map(|p| (p[10].look - p[0].look).abs())
+        .fold(0., f32::max);
+    assert!(most < 1.7, "{most}");
 }
 
 #[test]
@@ -445,4 +470,25 @@ fn quirks_are_rarer_in_deep_work() {
     };
     let (usual, focused) = (count(false), count(true));
     assert!(focused >= 1 && focused * 2 < usual, "{focused} and {usual}");
+}
+
+#[test]
+fn a_fish_on_the_desk_lies_still_until_it_is_picked_up() {
+    let (mut m, mut c) = awake_cat("tuxedo");
+    m.feed(LATE);
+    let time = (LATE, LATE + 1_500);
+    let landed = *run(&mut m, &mut c, time, 0.016, |_, _, _| {})
+        .last()
+        .unwrap();
+    assert!(landed.fish_visible);
+    let place = |p: &Pose| (p.fish_x, p.fish_y, p.fish_rot);
+    let time = (LATE + 1_500, LATE + 6_000);
+    let poses = run(&mut m, &mut c, time, 0.016, |_, _, _| {});
+    assert!(poses
+        .iter()
+        .all(|p| p.fish_visible && place(p) == place(&landed)));
+    assert!(!m.animating, "nothing moves, so nothing is drawn");
+    assert!(m.try_grab_fish(landed.fish_x / ART_W, landed.fish_y / ART_H));
+    m.step(&c, LATE + 6_000, 0.016, view());
+    assert!(m.animating);
 }

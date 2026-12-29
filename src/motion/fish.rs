@@ -92,6 +92,11 @@ impl Fish {
         }
     }
 
+    /// Whether it needs smooth frames.
+    pub fn is_moving(&self) -> bool {
+        !matches!(self.state, State::None | State::OnGround { .. })
+    }
+
     /// The cat opens its mouth for a fish that comes closer.
     pub fn is_offered(&self) -> bool {
         matches!(self.state, State::Held { .. } | State::Chomping { .. })
@@ -185,16 +190,12 @@ impl Fish {
                 })
             }
             State::OnGround { since } => {
-                let age = now.saturating_sub(since);
-                if age >= STAYS_MS {
+                if now.saturating_sub(since) >= STAYS_MS {
                     self.state = State::None;
                     None
                 } else {
-                    Some(Look {
-                        y: FLOOR.1 + (age as f32 * 0.004).sin() * 1.1,
-                        angle: (age as f32 * 0.003).sin() * 4.,
-                        ..Look::REST
-                    })
+                    // It lies still, so that it does not distract from work.
+                    Some(Look::REST)
                 }
             }
             State::Held { at: (x, y) } => Some(Look {

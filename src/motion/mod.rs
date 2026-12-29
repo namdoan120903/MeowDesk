@@ -232,8 +232,8 @@ impl Motion {
         if let Some(gaze) = self.fish.gaze() {
             (goal.look, goal.look_y) = gaze;
         }
-        if controls.scrolling(now) && !doing.dragged && !reduced {
-            let up = (now / 110).is_multiple_of(2);
+        let stroke = controls.stroke(now).filter(|_| !doing.dragged && !reduced);
+        if let Some(up) = stroke {
             goal.wheel = if up { -2.6 } else { 1. };
         }
         goal.fish_visible = fish.is_some();
@@ -254,7 +254,7 @@ impl Motion {
         goal.vfx = self.effect_time;
 
         let easing = ease_pose(&mut self.pose, goal, dt);
-        let active = easing || doing.petted || doing.eating || fish.is_some();
+        let active = easing || doing.petted || doing.eating || self.fish.is_moving();
         self.ambient = doing.asleep && !active && !reduced;
         self.animating = (active || doing.asleep) && !reduced;
         self.pose
@@ -485,7 +485,7 @@ fn ease_pose(pose: &mut Pose, goal: Pose, dt: f32) -> bool {
     ease(&mut pose.dy, from.dy, 24.);
     ease(&mut pose.travel, from.travel, 22.);
     ease(&mut pose.travel_y, from.travel_y, 22.);
-    ease(&mut pose.wheel, from.wheel, 24.);
+    ease(&mut pose.wheel, from.wheel, 11.);
     for side in 0..2 {
         ease(&mut pose.ears[side], from.ears[side], 14.);
         ease(&mut pose.paw_y[side], from.paw_y[side], 28.);

@@ -4,8 +4,8 @@ use crate::platform::{layout::screen_mouse_offset, Rect, TapKind};
 
 /// How long a click keeps the mouse button down, in milliseconds.
 const CLICK_MS: u64 = 145;
-/// How long the paw keeps stroking the wheel after the last scroll.
-const SCROLL_MS: u64 = 260;
+/// How long the paw takes to stroke the wheel in one direction.
+const STROKE_MS: u64 = 230;
 
 /// What the user's hands are doing. All times are in milliseconds of one steady clock.
 #[derive(Default)]
@@ -19,6 +19,8 @@ pub struct Controls {
     /// The right paw rests on the mouse instead of the keyboard.
     pub(super) on_mouse: bool,
     click_end: Option<u64>,
+    /// When the paw began to stroke the wheel, and when it stops.
+    scroll_start: u64,
     scroll_end: u64,
     pub activity: u64,
     pub cursor: (i32, i32),
@@ -55,7 +57,11 @@ impl Controls {
             }
             TapKind::Scroll => {
                 self.use_mouse(now);
-                self.scroll_end = now + SCROLL_MS;
+                if now >= self.scroll_end {
+                    self.scroll_start = now;
+                }
+                // Even a single step gets one whole stroke, up and down.
+                self.scroll_end = now + 2 * STROKE_MS;
             }
             TapKind::LeftPaw => self.press(0, now),
             TapKind::RightPaw => {
@@ -101,8 +107,10 @@ impl Controls {
         self.moved_at.is_some_and(|at| now - at < time)
     }
 
-    pub(super) fn scrolling(&self, now: u64) -> bool {
-        now < self.scroll_end
+    /// Whether the paw strokes the wheel upwards, or `None` while it rests.
+    pub(super) fn stroke(&self, now: u64) -> Option<bool> {
+        let strokes = (now - self.scroll_start) / STROKE_MS;
+        (now < self.scroll_end).then_some(strokes.is_multiple_of(2))
     }
 
     /// Whether a burst of typing is going on.
