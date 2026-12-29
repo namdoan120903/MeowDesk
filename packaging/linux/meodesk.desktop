@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=MeowDesk
+Comment=Tiny desk cats that react to your keyboard and mouse
+Exec=meodesk
+Icon=meodesk
+Terminal=false
+Categories=Utility;
+Keywords=cat;pet;desktop;
+StartupNotify=false

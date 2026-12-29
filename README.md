@@ -7,7 +7,7 @@
 
 [![Windows](https://img.shields.io/badge/Windows-x64-ffabc4?style=flat-square&logo=windows)](#-download)
 [![macOS](https://img.shields.io/badge/macOS-arm64_%2F_x64-c5b5ff?style=flat-square&logo=apple)](#-download)
-[![Ubuntu](https://img.shields.io/badge/Ubuntu-x64-88dacb?style=flat-square&logo=ubuntu)](#-download)
+[![Linux](https://img.shields.io/badge/Linux-x64-88dacb?style=flat-square&logo=linux)](#-download)
 [![License](https://img.shields.io/badge/License-MIT-ffd197?style=flat-square)](LICENSE)
 
 <br/>
@@ -45,33 +45,31 @@
 
 Get the latest version from [**Releases**](https://github.com/namdoan120903/MeowDesk/releases/latest):
 
-| OS | File |
-|---|---|
-| **Windows x64** | `MeowDesk-Windows-x64.exe` |
-| **macOS (Apple Silicon)** | `MeowDesk-macOS-arm64.tar.gz` |
-| **macOS (Intel)** | `MeowDesk-macOS-x64.tar.gz` |
-| **Ubuntu x64** (22.04 or newer) | `MeowDesk-Ubuntu-x64.tar.gz` |
+| OS | File | How to install |
+|---|---|---|
+| **Windows x64** | `MeowDesk-Windows-x64-Setup.exe` | Double-click it. The cats appear by themselves. |
+| **Ubuntu, Linux Mint, Debian** (x64) | `MeowDesk-Linux-x64.deb` | Double-click it and choose **Install**, then open MeowDesk from the menu. |
+| **macOS** (Apple Silicon and Intel) | `MeowDesk-macOS.dmg` | Open it, drag MeowDesk to **Applications**, then open it from there. |
+
+To update, install the new file over the old one. On Linux and macOS, open MeowDesk again after that.
+
+Without installing: `MeowDesk-Windows-x64.exe` runs as it is, and `MeowDesk-Linux-x64.tar.gz` has a `meodesk` program for other Linux systems with GTK 3. Linux needs Ubuntu 22.04, Mint 21, Debian 12 or newer.
 
 ### First launch
 
 The downloads are not code-signed, so your system may warn you the first time. You can compare the file with `SHA256SUMS.txt` on the release page, or [build it yourself](#%EF%B8%8F-build--run).
 
-**Windows** — double-click the file. If SmartScreen appears, choose **More info → Run anyway**.
+**Windows** — if SmartScreen appears, choose **More info → Run anyway**.
 
-**macOS** — extract the file, then run this in its folder:
+**macOS** — if macOS blocks the app, close the message, go to **System Settings → Privacy & Security**, and choose **Open Anyway** next to MeowDesk.
 
-```bash
-xattr -dr com.apple.quarantine MeowDesk.app
-open MeowDesk.app
-```
+Then allow MeowDesk in **System Settings → Privacy & Security → Input Monitoring** so the cats can react to your typing. If they still do not, quit MeowDesk from the menu bar and open it again. After an update, you may have to remove MeowDesk from that list and allow it again.
 
-Allow MeowDesk in **System Settings → Privacy & Security → Input Monitoring** so the cats can react to your typing. If they still do not, quit MeowDesk from the menu bar and open it again. After an update, you may have to remove MeowDesk from that list and allow it again.
-
-**Ubuntu** — extract the file, then run `./meodesk` in its folder. There is nothing to install.
+**Linux** — there is nothing to set up on X11, which Linux Mint uses unless you choose otherwise.
 
 On a Wayland session (the default on Ubuntu), an app cannot notice typing in most other apps. To let the cats react to all of it, choose one:
 
-- Pick **Ubuntu on Xorg** on the login screen, if your version still has it.
+- Pick an X11 session, such as **Ubuntu on Xorg**, on the login screen, if your version still has it.
 - Or run `sudo usermod -aG input $USER`, then restart the computer. This lets **every** program that you run read your keyboard, not only MeowDesk, so only do it if you are fine with that. To undo it, run `sudo gpasswd -d $USER input` and restart. On desktops that report a locked screen, such as GNOME and KDE, MeowDesk stops listening about a second after you lock it.
 
 If you turned on click-through and see no tray icon to turn it off, start MeowDesk once more.
@@ -97,7 +95,7 @@ Settings and daily counts are plain JSON files that you can read or delete:
 |---|---|
 | Windows | `%LOCALAPPDATA%\MeoDeskNative` |
 | macOS | `~/Library/Application Support/MeoDesk` |
-| Ubuntu | `~/.local/share/meodesk` |
+| Linux | `~/.local/share/meodesk` |
 
 ---
 

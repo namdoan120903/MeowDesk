@@ -34,17 +34,14 @@ jobs:
             kind: exe
           - os: macos-latest
             target: aarch64-apple-darwin
-            artifact: MeowDesk-macOS-arm64.tar.gz
-            kind: app
-          - os: macos-latest
-            target: x86_64-apple-darwin
-            artifact: MeowDesk-macOS-x64.tar.gz
+            other_target: x86_64-apple-darwin
+            artifact: MeowDesk-macOS.dmg
             kind: app
           # The app only starts on systems that are at least as new as this one.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            artifact: MeowDesk-Ubuntu-x64.tar.gz
-            kind: tar
+            artifact: MeowDesk-Linux-x64
+            kind: linux
 
     runs-on: ${{ matrix.os }}
     steps:
@@ -52,7 +49,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.target }},${{ matrix.other_target || matrix.target }}
 
       - name: Install Ubuntu dependencies
         if: runner.os == 'Linux'
@@ -64,13 +61,16 @@ jobs:
             libxi-dev \
             pkg-config
 
-      # Tests need a computer of the same kind, so the Intel build for macOS is not tested here.
+      # Tests need a computer of the same kind, so the Intel part for macOS is not tested here.
       - name: Test
-        if: matrix.target != 'x86_64-apple-darwin'
         run: cargo test --locked --target ${{ matrix.target }}
 
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Build for Intel Macs
+        if: matrix.other_target
+        run: cargo build --release --locked --target ${{ matrix.other_target }}
 
       - name: Package Windows executable
         if: matrix.kind == 'exe'
@@ -84,35 +84,65 @@ jobs:
         if: matrix.kind == 'app'
         shell: bash
         run: |
-          mkdir -p dist package/MeowDesk.app/Contents/MacOS
+          mkdir -p dist package/MeowDesk.app/Contents/{MacOS,Resources}
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           sed "s/VERSION/$version/" packaging/Info.plist > package/MeowDesk.app/Contents/Info.plist
           plutil -lint package/MeowDesk.app/Contents/Info.plist
-          cp "target/${{ matrix.target }}/release/meodesk" package/MeowDesk.app/Contents/MacOS/
-          chmod +x package/MeowDesk.app/Contents/MacOS/meodesk
+          # One program for both kinds of Mac, so nobody has to choose.
+          lipo -create -output package/MeowDesk.app/Contents/MacOS/meodesk \
+            "target/${{ matrix.target }}/release/meodesk" \
+            "target/${{ matrix.other_target }}/release/meodesk"
+          cp LICENSE package/MeowDesk.app/Contents/Resources/
+          cp assets/fonts/OFL.txt package/MeowDesk.app/Contents/Resources/Fredoka-OFL.txt
           codesign --force --sign - package/MeowDesk.app
-          cp LICENSE package/
-          cp assets/fonts/OFL.txt package/Fredoka-OFL.txt
-          tar -C package -czf "dist/${{ matrix.artifact }}" MeowDesk.app LICENSE Fredoka-OFL.txt
+          codesign --verify --strict package/MeowDesk.app
+          ln -s /Applications package/Applications
+          hdiutil create -volname MeowDesk -srcfolder package -format UDZO "dist/${{ matrix.artifact }}"
 
-      - name: Package Linux tarball
-        if: matrix.kind == 'tar'
+      - name: Package for Linux
+        if: matrix.kind == 'linux'
         shell: bash
         run: |
-          mkdir -p dist
-          chmod +x "target/${{ matrix.target }}/release/meodesk"
-          mkdir package
-          cp "target/${{ matrix.target }}/release/meodesk" LICENSE package/
+          mkdir -p dist package
+          program="target/${{ matrix.target }}/release/meodesk"
+          bash packaging/linux/build-deb.sh "$program" "dist/${{ matrix.artifact }}.deb"
+          cp "$program" LICENSE package/
           cp assets/fonts/OFL.txt package/Fredoka-OFL.txt
-          tar -C package -czf "dist/${{ matrix.artifact }}" meodesk LICENSE Fredoka-OFL.txt
+          tar -C package -czf "dist/${{ matrix.artifact }}.tar.gz" meodesk LICENSE Fredoka-OFL.txt
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: dist/${{ matrix.artifact }}
+          path: dist/*
+
+  windows-installer:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: MeowDesk-Windows-x64.exe
+          path: dist
+
+      - name: Build the installer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nsis
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          makensis -WX "-DVERSION=$version" \
+            "-DPROGRAM=$PWD/dist/MeowDesk-Windows-x64.exe" \
+            "-DRESULT=$PWD/MeowDesk-Windows-x64-Setup.exe" \
+            packaging/windows/installer.nsi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MeowDesk-Windows-x64-Setup.exe
+          path: MeowDesk-Windows-x64-Setup.exe
 
   publish:
-    needs: build
+    needs: [build, windows-installer]
     runs-on: ubuntu-latest
     permissions:
       contents: write
