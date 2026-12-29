@@ -155,7 +155,8 @@ fn counts_petting_and_nap_transitions_once_per_session() {
     assert!(m.try_grab_fish(landed.fish_x / ART_W, landed.fish_y / ART_H));
     let holding = m.step(&c, 600_800, 0.05, view());
     assert!(holding.mouth > 0.5);
-    assert_eq!(holding.face, Face::Grin);
+    assert_eq!(holding.face, Face::Sparkle);
+    assert!(holding.look > 0., "looks at the fish on its right");
     assert!(m.move_fish(114.0 / ART_W, 76.0 / ART_H, 600_900));
     let chomped = m.step(&c, 600_950, 0.05, view());
     assert!(chomped.eating);
@@ -280,6 +281,19 @@ fn calico_stalks_the_cursor_and_hops() {
     assert!(crouch < left.min(right) && left.max(right) < hop);
     let last = poses.last().unwrap();
     assert_eq!((last.lift, last.tilt), (0., 0.));
+}
+
+#[test]
+fn scrolling_strokes_the_wheel_and_then_stops() {
+    let (mut m, mut c) = awake_cat("tuxedo");
+    let poses = run(&mut m, &mut c, (LATE, LATE + 1_500), 0.016, |_, c, now| {
+        if now < LATE + 800 && (now - LATE).is_multiple_of(80) {
+            c.event(TapKind::Scroll, now);
+        }
+    });
+    assert!(poses.iter().any(|p| p.wheel < -1.5));
+    assert!(poses.iter().all(|p| !p.click));
+    assert_eq!(poses.last().unwrap().wheel, 0.);
 }
 
 #[test]

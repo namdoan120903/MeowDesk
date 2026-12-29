@@ -6,6 +6,8 @@ pub enum Face {
     Sleepy,
     Closed,
     Grin,
+    /// Sees a treat.
+    Sparkle,
 }
 
 impl Face {
@@ -16,12 +18,13 @@ impl Face {
             Self::Sleepy => "sleepy_eyes",
             Self::Closed => "closed",
             Self::Grin => "grin",
+            Self::Sparkle => "sparkle",
         }
     }
 
     /// Whether the eyes can look around.
     pub(super) fn can_look(self) -> bool {
-        matches!(self, Self::Open | Self::Sleepy)
+        matches!(self, Self::Open | Self::Sleepy | Self::Sparkle)
     }
 }
 
@@ -33,6 +36,8 @@ pub struct Pose {
     /// The lit keys. The first bit is the left one and the second bit the right one.
     pub keys: u8,
     pub click: bool,
+    /// How far the right paw is off its place while it strokes the mouse wheel.
+    pub wheel: f32,
     pub ears: [f32; 2],
     pub blush: f32,
     /// How far the right paw has moved from the keyboard to the mouse.
@@ -77,7 +82,7 @@ pub struct Pose {
 #[derive(PartialEq)]
 struct Parts {
     exact: (Face, u8, [bool; 5]),
-    lengths: [f32; 15],
+    lengths: [f32; 16],
     angles: [f32; 8],
     scales: [f32; 7],
     amounts: [f32; 5],
@@ -104,6 +109,7 @@ impl Pose {
             face,
             keys,
             click,
+            wheel,
             ears,
             blush,
             travel,
@@ -143,7 +149,7 @@ impl Pose {
             exact: (face, keys, [click, petting, asleep, eating, fish_visible]),
             lengths: [
                 travel, travel_y, dx, dy, lift, look, look_y, paw_y[0], paw_y[1], key_y[0],
-                key_y[1], purr, hat_y, fish_x, fish_y,
+                key_y[1], purr, hat_y, fish_x, fish_y, wheel,
             ],
             angles: [
                 ears[0], ears[1], tail, tilt, rot[0], rot[1], hat_rot, fish_rot,

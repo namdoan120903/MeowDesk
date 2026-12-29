@@ -4,6 +4,8 @@ use crate::platform::{layout::screen_mouse_offset, Rect, TapKind};
 
 /// How long a click keeps the mouse button down, in milliseconds.
 const CLICK_MS: u64 = 145;
+/// How long the paw keeps stroking the wheel after the last scroll.
+const SCROLL_MS: u64 = 260;
 
 /// What the user's hands are doing. All times are in milliseconds of one steady clock.
 #[derive(Default)]
@@ -15,6 +17,7 @@ pub struct Controls {
     /// The right paw rests on the mouse instead of the keyboard.
     pub(super) on_mouse: bool,
     click_end: Option<u64>,
+    scroll_end: u64,
     pub activity: u64,
     pub cursor: (i32, i32),
     pub(super) offset: (i8, i8),
@@ -47,7 +50,10 @@ impl Controls {
                 self.use_mouse(now);
                 self.click_end = Some(now + CLICK_MS);
             }
-            TapKind::Scroll => self.use_mouse(now),
+            TapKind::Scroll => {
+                self.use_mouse(now);
+                self.scroll_end = now + SCROLL_MS;
+            }
             TapKind::LeftPaw => self.press(0, now),
             TapKind::RightPaw => {
                 if self.mouse_at.is_some_and(|at| now - at >= 700) {
@@ -86,6 +92,10 @@ impl Controls {
             self.fast = false;
             self.recent.clear();
         }
+    }
+
+    pub(super) fn scrolling(&self, now: u64) -> bool {
+        now < self.scroll_end
     }
 
     /// Whether a burst of typing is going on.

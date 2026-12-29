@@ -90,6 +90,7 @@ impl Painter {
             travel: 0.,
             travel_y: 0.,
             click: false,
+            wheel: 0.,
             keys: 0,
             key_y: [0.; 2],
             paw_y: [0.; 2],
@@ -278,7 +279,12 @@ impl Painter {
         let [left_y, right_y] = pose.paw_y;
         for (side, paw, x, shift) in [
             (0, "paw_l", 62., (0., left_y)),
-            (1, "paw_r", 132., (pose.travel, pose.travel_y + right_y)),
+            (
+                1,
+                "paw_r",
+                132.,
+                (pose.travel, pose.travel_y + right_y + pose.wheel),
+            ),
         ] {
             let place = self.layers.place(Placement {
                 pivot: (x, 94.),
@@ -355,6 +361,7 @@ mod tests {
                 "paw_r",
                 "sleepy_eyes",
                 "smile",
+                "sparkle",
                 "tail",
                 "tongue",
                 "whiskers",

@@ -97,6 +97,16 @@ impl Fish {
         matches!(self.state, State::Held { .. } | State::Chomping { .. })
     }
 
+    /// Where the eyes turn to see the fish, or `None` when nobody offers one.
+    pub fn gaze(&self) -> Option<(f32, f32)> {
+        let State::Held { at: (x, y) } = self.state else {
+            return None;
+        };
+        // Relative to the middle between the eyes.
+        let (dx, dy) = ((x - 114.) / 22., (y - 66.) / 18.);
+        Some((dx.clamp(-3., 3.), dy.clamp(-1.6, 1.6)))
+    }
+
     /// The cat still enjoys the last fish.
     pub fn is_enjoyed(&self, now: u64) -> bool {
         now < self.happy_until

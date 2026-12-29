@@ -1,9 +1,11 @@
 //! Draws the pictures for the README and the tray icon: cargo run --example preview
 //! Or only target/quirks.gif, to check the quirks: cargo run --example preview quirks
+//! Or only target/moments.gif and target/sparkle.png, treats and scrolling: cargo run --example preview moments
+//! Or only target/reference.png, large cats without text: cargo run --example preview reference
 
 use fontdue::{Font, FontSettings};
 use meodesk::{
-    art::{Painter, Pose, ART_H, ART_W},
+    art::{Face, Painter, Pose, ART_H, ART_W},
     domain::{
         catalog::{cats, MAX_CATS},
         engine::CompanionEngine,
@@ -623,6 +625,104 @@ fn render_quirks(bold: &Font, regular: &Font) {
     save_gif("target/quirks.gif", &frames, (FRAME / 10) as u16);
 }
 
+/// Offers a fish to the cat on the left, and scrolls next to the one on the right.
+fn render_moments() {
+    const SCALE: f32 = 2.;
+    const STEP: u64 = 10;
+    const FRAME: u64 = 40;
+    let (w, h) = (ART_W * SCALE, ART_H * SCALE);
+    let mut cast = ["bongo_classic", "bongo_classic"].map(|cat| {
+        let painter = Painter::new(w as u32, h as u32);
+        (
+            cat,
+            Controls::default(),
+            Motion::new(cat, None, 7, 0),
+            painter,
+        )
+    });
+    cast[0].2.feed(300);
+    let mut frames = Vec::new();
+    for now in (300..6_300).step_by(STEP as usize) {
+        let mut pm = Pixmap::new(w as u32 * 2, h as u32 + 20).unwrap();
+        pm.fill(Color::from_rgba8(BG[0], BG[1], BG[2], 255));
+        for (i, (cat, controls, motion, painter)) in cast.iter_mut().enumerate() {
+            if i == 0 && now == 1_300 {
+                assert!(motion.try_grab_fish(206. / ART_W, 112. / ART_H));
+            }
+            if i == 0 && (1_300..5_000).contains(&now) {
+                // Swings over the head from right to left, then goes to the mouth.
+                let t = (now - 1_300) as f32 / 3_700.;
+                let (x, y) = if t < 0.8 {
+                    let a = t / 0.8 * std::f32::consts::PI;
+                    (114. + a.cos() * 88., 100. - a.sin() * 74.)
+                } else {
+                    let u = (t - 0.8) / 0.2;
+                    (26. + u * 88., 100. - u * 24.)
+                };
+                motion.move_fish(x / ART_W, y / ART_H, now);
+            }
+            let scrolls = (1_000..2_600).contains(&now) || (3_600..5_000).contains(&now);
+            if i == 1 && scrolls && now % 90 == 0 {
+                controls.event(TapKind::Scroll, now);
+            }
+            controls.settle(now);
+            let view = View {
+                drag: false,
+                buddy: 0,
+                follow: true,
+                mood: CatMood::BongoTyping,
+            };
+            let pose = motion.step(controls, now, STEP as f32 / 1000., view);
+            if (now - 300) % FRAME == 0 {
+                painter.draw(cat, &CatOutfit::default(), pose, None);
+                paste(&mut pm, &painter.pixels, i as f32 * w, 10.);
+            }
+        }
+        if (now - 300) % FRAME == 0 {
+            frames.push(pm);
+        }
+    }
+    for t in [1_600, 2_800, 4_000] {
+        frames[((t - 300) / FRAME) as usize]
+            .save_png(format!("target/moments_{t}.png"))
+            .unwrap();
+    }
+    save_gif("target/moments.gif", &frames, (FRAME / 10) as u16);
+
+    // Every cat that sees a treat.
+    let mut sheet = Pixmap::new(w as u32 * 3, h as u32 * 3).unwrap();
+    sheet.fill(Color::from_rgba8(BG[0], BG[1], BG[2], 255));
+    for (i, cat) in cats().iter().enumerate() {
+        let pose = Pose {
+            face: Face::Sparkle,
+            mouth: 1.,
+            blush: 0.85,
+            ..Default::default()
+        };
+        let mut painter = Painter::new(w as u32, h as u32);
+        painter.draw(&cat.id, &CatOutfit::default(), pose, None);
+        let (x, y) = ((i % 3) as f32 * w, (i / 3) as f32 * h);
+        paste(&mut sheet, &painter.pixels, x, y);
+    }
+    sheet.save_png("target/sparkle.png").unwrap();
+}
+
+/// Large cats on a plain background, to compare new drawings with.
+fn render_reference() {
+    const SCALE: f32 = 4.;
+    let (w, h) = (ART_W * SCALE, ART_H * SCALE);
+    let mut sheet = Pixmap::new(w as u32 * 2, h as u32 * 2).unwrap();
+    sheet.fill(Color::from_rgba8(0xf4, 0xf1, 0xf8, 255));
+    let shown = ["bongo_classic", "popcat", "smudge_table", "catjam"];
+    for (i, cat) in shown.into_iter().enumerate() {
+        let mut painter = Painter::new(w as u32, h as u32);
+        painter.draw(cat, &CatOutfit::default(), Pose::default(), None);
+        let (x, y) = ((i % 2) as f32 * w, (i / 2) as f32 * h);
+        paste(&mut sheet, &painter.pixels, x, y);
+    }
+    sheet.save_png("target/reference.png").unwrap();
+}
+
 fn render_app_icons() {
     let svg = include_str!("../assets/icon.svg");
     let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
@@ -637,10 +737,23 @@ fn render_app_icons() {
 fn main() {
     let bold = load_font(include_bytes!("../assets/fonts/Fredoka-Bold.ttf"));
     let regular = load_font(include_bytes!("../assets/fonts/Fredoka-Medium.ttf"));
-    if std::env::args().nth(1).as_deref() == Some("quirks") {
-        render_quirks(&bold, &regular);
-        println!("Made target/quirks.gif");
-        return;
+    match std::env::args().nth(1).as_deref() {
+        Some("quirks") => {
+            render_quirks(&bold, &regular);
+            println!("Made target/quirks.gif");
+            return;
+        }
+        Some("moments") => {
+            render_moments();
+            println!("Made target/moments.gif");
+            return;
+        }
+        Some("reference") => {
+            render_reference();
+            println!("Made target/reference.png");
+            return;
+        }
+        _ => {}
     }
     render_cats_poster(&bold, &regular);
     render_panel_preview();

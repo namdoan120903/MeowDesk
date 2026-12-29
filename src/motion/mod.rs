@@ -227,6 +227,13 @@ impl Motion {
         let dt = if reduced { 1. } else { dt.clamp(0.001, 0.05) };
         let mut goal = self.goal(controls, now, view, &doing);
         self.quirks.apply(now, &doing, &mut goal);
+        if let Some(gaze) = self.fish.gaze() {
+            (goal.look, goal.look_y) = gaze;
+        }
+        if controls.scrolling(now) && !doing.dragged && !reduced {
+            let up = (now / 110).is_multiple_of(2);
+            goal.wheel = if up { -2.6 } else { 1. };
+        }
         goal.fish_visible = fish.is_some();
         let look = fish.unwrap_or(fish::Look::REST);
         (goal.fish_x, goal.fish_y) = (look.x, look.y);
@@ -322,6 +329,8 @@ impl Motion {
         let mut goal = Pose {
             face: if doing.asleep || self.habits.blinking(now) || yawn {
                 Face::Closed
+            } else if doing.offered_fish {
+                Face::Sparkle
             } else if doing.loves_it() || doing.celebrating || doing.relaxed {
                 Face::Grin
             } else if doing.drowsy {
@@ -474,6 +483,7 @@ fn ease_pose(pose: &mut Pose, goal: Pose, dt: f32) -> bool {
     ease(&mut pose.dy, from.dy, 24.);
     ease(&mut pose.travel, from.travel, 22.);
     ease(&mut pose.travel_y, from.travel_y, 22.);
+    ease(&mut pose.wheel, from.wheel, 24.);
     for side in 0..2 {
         ease(&mut pose.ears[side], from.ears[side], 14.);
         ease(&mut pose.paw_y[side], from.paw_y[side], 28.);
