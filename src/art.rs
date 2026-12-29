@@ -53,18 +53,97 @@ pub struct Pose {
     pub fish_scale: f32,
     pub vfx: f32,
 }
-// The torso and desk are unchanged across most mouse and typing frames.
+impl Pose {
+    /// True when drawing `self` instead of `drawn` could not be noticed. Easing tails and slow
+    /// floating produce many such frames. Compare with the last drawn pose so steps never add up.
+    pub fn looks_like(&self, drawn: &Pose) -> bool {
+        // Distances are in art units, about 0.7 to 1.5 pixels each.
+        let near = |pairs: &[(f32, f32)], eps: f32| pairs.iter().all(|(a, b)| (a - b).abs() < eps);
+        let (a, b) = (self, drawn);
+        (a.face, a.keys, a.click, a.petting, a.asleep, a.eating, a.fish_visible)
+            == (b.face, b.keys, b.click, b.petting, b.asleep, b.eating, b.fish_visible)
+            && near(
+                &[
+                    (a.travel, b.travel),
+                    (a.travel_y, b.travel_y),
+                    (a.dx, b.dx),
+                    (a.dy, b.dy),
+                    (a.lift, b.lift),
+                    (a.look, b.look),
+                    (a.look_y, b.look_y),
+                    (a.paw_y[0], b.paw_y[0]),
+                    (a.paw_y[1], b.paw_y[1]),
+                    (a.key_y[0], b.key_y[0]),
+                    (a.key_y[1], b.key_y[1]),
+                    (a.purr, b.purr),
+                    (a.hat_y, b.hat_y),
+                    (a.fish_x, b.fish_x),
+                    (a.fish_y, b.fish_y),
+                ],
+                0.06,
+            )
+            // Degrees; the longest rotating part is about 50 units.
+            && near(
+                &[
+                    (a.ears[0], b.ears[0]),
+                    (a.ears[1], b.ears[1]),
+                    (a.tail, b.tail),
+                    (a.rot[0], b.rot[0]),
+                    (a.rot[1], b.rot[1]),
+                    (a.hat_rot, b.hat_rot),
+                    (a.fish_rot, b.fish_rot),
+                ],
+                0.08,
+            )
+            // Scale factors across at most about 100 units.
+            && near(
+                &[
+                    (a.tail_scale, b.tail_scale),
+                    (a.squish[0], b.squish[0]),
+                    (a.squish[1], b.squish[1]),
+                    (a.stretch, b.stretch),
+                    (a.compress, b.compress),
+                    (a.hat_scale, b.hat_scale),
+                    (a.fish_scale, b.fish_scale),
+                ],
+                0.001,
+            )
+            // Opacity, mouth openness and effect time.
+            && near(
+                &[
+                    (a.blush, b.blush),
+                    (a.mouth, b.mouth),
+                    (a.yawn, b.yawn),
+                    (a.blep, b.blep),
+                    (a.vfx, b.vfx),
+                ],
+                0.01,
+            )
+    }
+}
+// The torso and desk are unchanged across most mouse and typing frames. The parts
+// below and above the eyes are kept apart so following the cursor redraws only the eyes.
 struct Background {
     cat: String,
     desk: &'static str,
     gear: CatOutfit,
     pose: Pose,
     pixels: Vec<u8>,
+    body: Pose,
+    under: Vec<u8>,
+    over: Pixmap,
 }
+/// Moving layers are rasterized at eighth-pixel steps, finer than the eye can follow.
+const PHASES: i32 = 8;
+const MAX_PHASE_BYTES: usize = 512 * 1024;
+
 pub struct Painter {
     background: Option<Background>,
+    /// Rasterized moving layers, keyed by art index and subpixel offset.
+    phases: HashMap<(usize, i32, i32), Pixmap>,
+    phase_bytes: usize,
     scale: f32,
-    cache: HashMap<String, (i32, i32, Pixmap, usvg::Tree)>,
+    cache: HashMap<String, (i32, i32, Pixmap, usvg::Tree, usize)>,
     pub pixels: Pixmap,
 }
 impl Painter {
@@ -72,6 +151,8 @@ impl Painter {
         Self {
             scale: (w as f32 / 222.).min(h as f32 / 124.),
             cache: HashMap::new(),
+            phases: HashMap::new(),
+            phase_bytes: 0,
             background: None,
             pixels: Pixmap::new(w, h).unwrap(),
         }
@@ -81,6 +162,8 @@ impl Painter {
         Self {
             scale,
             cache: HashMap::new(),
+            phases: HashMap::new(),
+            phase_bytes: 0,
             background: None,
             pixels: Pixmap::new((222. * scale).ceil() as u32, (124. * scale).ceil() as u32)
                 .unwrap(),
@@ -128,18 +211,42 @@ impl Painter {
                 self.cache.clear()
             }
             self.cache
-                .insert(id.into(), (l as i32, t as i32, crop, tree));
+                .insert(id.into(), (l as i32, t as i32, crop, tree, idx));
         }
-        let (l, t, p, tree) = &self.cache[id];
+        let (l, t, p, tree, idx) = &self.cache[id];
         // tiny-skia samples translation-only pixmaps at whole pixels. For moving
-        // layers rasterize the original paths at their actual fractional offset.
+        // layers rasterize the original paths at their fractional offset and reuse them.
         if opacity == 1. && tr.is_translate() && (tr.tx.fract() != 0. || tr.ty.fract() != 0.) {
-            let ox = (self.pixels.width() as f32 - 222. * s) * 0.5;
-            let oy = self.pixels.height() as f32 - 124. * s;
-            resvg::render(
-                tree,
-                Transform::from_row(s, 0., 0., s, ox + tr.tx, oy + tr.ty),
-                &mut self.pixels.as_mut(),
+            let (qx, qy) = (
+                (tr.tx * PHASES as f32).round() as i32,
+                (tr.ty * PHASES as f32).round() as i32,
+            );
+            let (fx, fy) = (qx.rem_euclid(PHASES), qy.rem_euclid(PHASES));
+            let key = (*idx, fx, fy);
+            if !self.phases.contains_key(&key) {
+                let ox = (self.pixels.width() as f32 - 222. * s) * 0.5 - *l as f32;
+                let oy = self.pixels.height() as f32 - 124. * s - *t as f32;
+                let mut sprite = Pixmap::new(p.width() + 1, p.height() + 1).unwrap();
+                let step = 1. / PHASES as f32;
+                resvg::render(
+                    tree,
+                    Transform::from_row(s, 0., 0., s, ox + fx as f32 * step, oy + fy as f32 * step),
+                    &mut sprite.as_mut(),
+                );
+                if self.phase_bytes + sprite.data().len() > MAX_PHASE_BYTES {
+                    self.phases.clear();
+                    self.phase_bytes = 0;
+                }
+                self.phase_bytes += sprite.data().len();
+                self.phases.insert(key, sprite);
+            }
+            self.pixels.draw_pixmap(
+                l + qx.div_euclid(PHASES),
+                t + qy.div_euclid(PHASES),
+                self.phases[&key].as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
             );
             return;
         }
@@ -211,7 +318,12 @@ impl Painter {
         {
             self.pixels.data_mut().copy_from_slice(&bg.pixels);
         } else {
-            self.pixels.fill(Color::TRANSPARENT);
+            let still_body = Pose {
+                face: "",
+                look: 0.,
+                look_y: 0.,
+                ..still
+            };
             let body = at(
                 114.,
                 106.,
@@ -221,43 +333,108 @@ impl Painter {
                 1. + p.stretch,
                 1. + p.compress,
             );
-            self.layer(
-                &format!("{cat}/tail"),
-                at(171., 91., 0., 0., p.tail, 1., 1. + p.tail_scale),
-                1.,
-            );
-            let left = body.pre_concat(at(70., 45., 0., 0., p.ears[0], 1., 1.));
-            let right = body.pre_concat(at(158., 45., 0., 0., p.ears[1], 1., 1.));
-            self.layer(&format!("{cat}/ear_base_l"), left, 1.);
-            self.layer(&format!("{cat}/ear_base_r"), right, 1.);
-            self.layer(&format!("{cat}/coat"), body, 1.);
-            self.layer(&format!("{cat}/ear_top_l"), left, 1.);
-            self.layer(&format!("{cat}/ear_top_r"), right, 1.);
-            self.layer(&format!("{cat}/outline"), body, 1.);
-            if let Some(hat) = &o.hat {
-                let dy = if cat == "loaf_bread" { 3. } else { 0. };
+            let mut bg = self.background.take().unwrap_or_else(|| Background {
+                cat: String::new(),
+                desk,
+                gear: o.clone(),
+                pose: still,
+                pixels: vec![0; self.pixels.data().len()],
+                body: still_body,
+                under: vec![0; self.pixels.data().len()],
+                over: self.pixels.clone(),
+            });
+            if bg.cat != cat || bg.desk != desk || &bg.gear != o || bg.body != still_body {
+                self.pixels.fill(Color::TRANSPARENT);
                 self.layer(
-                    &format!("hat/{hat}"),
-                    body.pre_concat(at(
-                        114.,
-                        30.,
-                        0.,
-                        dy + p.hat_y,
-                        p.hat_rot,
-                        1. + p.hat_scale,
-                        1. + p.hat_scale,
-                    )),
+                    &format!("{cat}/tail"),
+                    at(171., 91., 0., 0., p.tail, 1., 1. + p.tail_scale),
                     1.,
                 );
-            }
-            if cat != "smudge_table" || p.blush > 0.01 {
+                let left = body.pre_concat(at(70., 45., 0., 0., p.ears[0], 1., 1.));
+                let right = body.pre_concat(at(158., 45., 0., 0., p.ears[1], 1., 1.));
+                self.layer(&format!("{cat}/ear_base_l"), left, 1.);
+                self.layer(&format!("{cat}/ear_base_r"), right, 1.);
+                self.layer(&format!("{cat}/coat"), body, 1.);
+                self.layer(&format!("{cat}/ear_top_l"), left, 1.);
+                self.layer(&format!("{cat}/ear_top_r"), right, 1.);
+                self.layer(&format!("{cat}/outline"), body, 1.);
+                if let Some(hat) = &o.hat {
+                    let dy = if cat == "loaf_bread" { 3. } else { 0. };
+                    self.layer(
+                        &format!("hat/{hat}"),
+                        body.pre_concat(at(
+                            114.,
+                            30.,
+                            0.,
+                            dy + p.hat_y,
+                            p.hat_rot,
+                            1. + p.hat_scale,
+                            1. + p.hat_scale,
+                        )),
+                        1.,
+                    );
+                }
+                if cat != "smudge_table" || p.blush > 0.01 {
+                    self.layer(
+                        &format!("{cat}/blush"),
+                        body,
+                        if cat == "smudge_table" { p.blush } else { 1. },
+                    );
+                }
+                self.layer(&format!("{cat}/whiskers"), body, 1.);
+                bg.under.copy_from_slice(self.pixels.data());
+                self.pixels.fill(Color::TRANSPARENT);
+                if let Some(glasses) = &o.glasses {
+                    self.layer(&format!("glasses/{glasses}"), body, 1.)
+                }
+                let (mouth, v) = if p.mouth > 0.02 {
+                    ("open", p.mouth)
+                } else if p.yawn > 0.02 {
+                    ("yawning", p.yawn)
+                } else {
+                    ("tongue", p.blep)
+                };
+                if v > 0.02 {
+                    let (y, x0, y0, opacity) = match mouth {
+                        "yawning" => (78., 0.7, 0.2, (v * 1.2).min(1.)),
+                        "open" => (76., 0.76, 0.12, (v * 1.3).min(1.)),
+                        _ => (76., 0.76, 0.12, (v * 1.2).min(0.95)),
+                    };
+                    self.layer(
+                        &format!("{cat}/{mouth}"),
+                        body.pre_concat(at(
+                            114.,
+                            y,
+                            0.,
+                            0.,
+                            0.,
+                            x0 + (1. - x0) * v,
+                            y0 + (1. - y0) * v,
+                        )),
+                        opacity,
+                    )
+                }
                 self.layer(
-                    &format!("{cat}/blush"),
+                    &format!("{cat}/smile"),
                     body,
-                    if cat == "smudge_table" { p.blush } else { 1. },
+                    if p.yawn > 0.2 {
+                        (1. - p.yawn).max(0.25)
+                    } else {
+                        1.
+                    },
                 );
+                if let Some(collar) = &o.collar {
+                    self.layer(&format!("collar/{collar}"), body, 1.);
+                }
+                self.layer(&format!("{desk}/base"), id, 1.);
+                self.layer(&format!("{desk}/middle"), id, 1.);
+                bg.over.data_mut().copy_from_slice(self.pixels.data());
+                cat.clone_into(&mut bg.cat);
+                bg.desk = desk;
+                bg.gear.clone_from(o);
+                bg.body = still_body;
             }
-            self.layer(&format!("{cat}/whiskers"), body, 1.);
+            self.pixels.data_mut().copy_from_slice(&bg.under);
             let eyes = if p.face.is_empty() { "eyes" } else { p.face };
             let (look, look_y) = if matches!(eyes, "eyes" | "sleepy_eyes") {
                 (p.look, p.look_y)
@@ -269,66 +446,10 @@ impl Painter {
                 body.pre_concat(shift(look, look_y)),
                 1.,
             );
-            if let Some(glasses) = &o.glasses {
-                self.layer(&format!("glasses/{glasses}"), body, 1.)
-            }
-            let (mouth, v) = if p.mouth > 0.02 {
-                ("open", p.mouth)
-            } else if p.yawn > 0.02 {
-                ("yawning", p.yawn)
-            } else {
-                ("tongue", p.blep)
-            };
-            if v > 0.02 {
-                let (y, x0, y0, opacity) = match mouth {
-                    "yawning" => (78., 0.7, 0.2, (v * 1.2).min(1.)),
-                    "open" => (76., 0.76, 0.12, (v * 1.3).min(1.)),
-                    _ => (76., 0.76, 0.12, (v * 1.2).min(0.95)),
-                };
-                self.layer(
-                    &format!("{cat}/{mouth}"),
-                    body.pre_concat(at(
-                        114.,
-                        y,
-                        0.,
-                        0.,
-                        0.,
-                        x0 + (1. - x0) * v,
-                        y0 + (1. - y0) * v,
-                    )),
-                    opacity,
-                )
-            }
-            self.layer(
-                &format!("{cat}/smile"),
-                body,
-                if p.yawn > 0.2 {
-                    (1. - p.yawn).max(0.25)
-                } else {
-                    1.
-                },
-            );
-            if let Some(collar) = &o.collar {
-                self.layer(&format!("collar/{collar}"), body, 1.);
-            }
-            self.layer(&format!("{desk}/base"), id, 1.);
-            self.layer(&format!("{desk}/middle"), id, 1.);
-            let bg = self.background.get_or_insert_with(|| Background {
-                cat: cat.to_owned(),
-                desk,
-                gear: o.clone(),
-                pose: still,
-                pixels: vec![0; self.pixels.data().len()],
-            });
-            if bg.cat != cat {
-                cat.clone_into(&mut bg.cat)
-            }
-            bg.desk = desk;
-            if &bg.gear != o {
-                bg.gear = o.clone()
-            }
+            self.pixels.draw_pixmap(0, 0, bg.over.as_ref(), &PixmapPaint::default(), id, None);
             bg.pose = still;
             bg.pixels.copy_from_slice(self.pixels.data());
+            self.background = Some(bg);
         }
         self.layer(
             &format!("{desk}/{}", if p.keys & 1 != 0 { "left1" } else { "left0" }),
@@ -461,6 +582,43 @@ mod tests {
             assert!(r.pixels.pixels().iter().any(|c| c.alpha() > 0), "{id}");
         }
         assert_eq!(items().len(), 34);
+    }
+    #[test]
+    fn looks_like_skips_only_invisible_steps() {
+        let drawn = Pose::default();
+        let at = |look| Pose { look, ..drawn };
+        assert!(at(0.05).looks_like(&drawn));
+        assert!(!at(0.1).looks_like(&drawn));
+        let clicked = Pose { click: true, ..drawn };
+        assert!(!clicked.looks_like(&drawn));
+    }
+    #[test]
+    fn cached_moving_layers_match_direct_rendering() {
+        let (w, h) = (278, 158);
+        let mut r = Painter::window(w, h);
+        let s = r.scale;
+        let (ox, oy) = ((w as f32 - 222. * s) * 0.5, h as f32 - 124. * s);
+        for (id, svg) in ART.iter().filter(|(id, _)| {
+            ["/mouse0", "/mouse1", "/paw_r", "/eyes", "/sleepy_eyes"]
+                .iter()
+                .any(|part| id.ends_with(part))
+        }) {
+            let tree = usvg::Tree::from_str(svg, &Default::default()).unwrap();
+            for (tx, ty) in [(0.125, 0.), (-6.625, -3.5), (7.875, 2.25), (43.375, 5.625)] {
+                r.pixels.fill(Color::TRANSPARENT);
+                r.layer(id, Transform::from_translate(tx, ty), 1.);
+                let mut direct = Pixmap::new(w, h).unwrap();
+                resvg::render(
+                    &tree,
+                    Transform::from_row(s, 0., 0., s, ox + tx, oy + ty),
+                    &mut direct.as_mut(),
+                );
+                let pairs = r.pixels.data().iter().zip(direct.data());
+                let changed = pairs.filter(|(a, b)| a.abs_diff(**b) > 4).count();
+                assert!(changed <= 40, "{id} at {tx},{ty}: {changed} channels differ");
+            }
+        }
+        assert!(r.phase_bytes <= MAX_PHASE_BYTES);
     }
     #[test]
     fn cache_matches_fresh_frames() {

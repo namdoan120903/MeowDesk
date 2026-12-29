@@ -1,53 +1,100 @@
 <div align="center">
 
-# 🐾 MeoDesk
+# 🐾 MeowDesk
 
-**Tiny bongo-cat desktop buddies written in 100% pure Rust.**  
-Zero WebView · Zero Electron · **1 Process** · **~3 MB RAM** · **0% Idle CPU**
+**Tiny desk cats that type when you type, chase your mouse, and nap when you're away.**  
+100% Rust · No Electron · No WebView · One small file
 
-[![Windows](https://img.shields.io/badge/Windows-1_standalone_.exe-ffabc4?style=flat-square&logo=windows)](#download)
-[![macOS](https://img.shields.io/badge/macOS-arm64_%2F_x64-c5b5ff?style=flat-square&logo=apple)](#download)
-[![Ubuntu](https://img.shields.io/badge/Ubuntu-x64-88dacb?style=flat-square&logo=ubuntu)](#download)
-[![Rust](https://img.shields.io/badge/100%25_Rust-resvg_%2B_tiny--skia-ffd197?style=flat-square&logo=rust)](#build--run)
+[![Windows](https://img.shields.io/badge/Windows-x64-ffabc4?style=flat-square&logo=windows)](#-download)
+[![macOS](https://img.shields.io/badge/macOS-arm64_%2F_x64-c5b5ff?style=flat-square&logo=apple)](#-download)
+[![Ubuntu](https://img.shields.io/badge/Ubuntu-x64-88dacb?style=flat-square&logo=ubuntu)](#-download)
+[![License](https://img.shields.io/badge/License-MIT-ffd197?style=flat-square)](LICENSE)
 
 <br/>
 
-<img src="docs/current.png" alt="MeoDesk on desktop" width="280" />
-&nbsp;&nbsp;&nbsp;
-<img src="docs/panel.png" alt="MeoDesk pure-Rust settings panel" width="320" />
+<img src="docs/demo.gif" alt="Three desk cats typing along, following the mouse, enjoying head pats, and napping" width="720" />
 
 </div>
 
 ---
 
-## ✨ Why MeoDesk?
+## ✨ Why MeowDesk?
 
-- **Reacts to everything you do** — taps paws to your real keyboard zones, slides its tiny mouse with your cursor, purrs with hearts when you pet its head, and naps with `zZ` when you go AFK.
+- **Reacts to everything you do** — taps the paw that matches the side of the keyboard you use, slides its tiny mouse with your cursor, purrs with hearts when you pet its head, and naps with `zZ` when you go AFK.
 - **Up to 4 cats at once** — mix & match 9 cats, 34 accessories, and 4 desk themes.
-- **Built-in pure-Rust HUD** — right-click any cat for instant Stats (`keys`, `clicks`, `pets`, `naps` per cat + local opt-in app activity), Cats, Gear, and Settings.
-- **Absurdly light** — ~1.9 MB binary, **1 process**, **~3.2 MB RAM** idle, **0.0% idle CPU**, zero telemetry.
+- **Treats and stats** — feed them fish, and see your keys, clicks, pets, and naps for the day.
+- **Light** — a ~2 MB app using about 5 MB of its own memory (~15 MB in total with system libraries) and close to 0% CPU when idle. Measured on Windows.
+
+<p align="center">
+  <img src="docs/panel.png" alt="MeowDesk settings panel" width="320" />
+</p>
 
 ---
 
 ## 🐱 The 9 Desk Cats
 
 <p align="center">
-  <img src="docs/cats.png" alt="All 9 MeoDesk cats" width="840" />
+  <img src="docs/cats.png" alt="All 9 MeowDesk cats" width="840" />
 </p>
 
 ---
 
 ## 📦 Download
 
-Grab the latest binary from [**Releases**](https://github.com/namdoan120903/MeowDesk/releases/latest):
+Get the latest version from [**Releases**](https://github.com/namdoan120903/MeowDesk/releases/latest):
 
-| OS | File | Run |
-|---|---|---|
-| **Windows x64** | `MeoDesk-Windows-x64.exe` | Double-click and go |
-| **macOS** | `MeoDesk-macOS-arm64.tar.gz` / `x64` | Extract & run `./meodesk` *(grant Input Monitoring for global keys)* |
-| **Ubuntu x64** | `MeoDesk-Ubuntu-x64.tar.gz` | Extract & run `./meodesk` |
+| OS | File |
+|---|---|
+| **Windows x64** | `MeowDesk-Windows-x64.exe` |
+| **macOS (Apple Silicon)** | `MeowDesk-macOS-arm64.tar.gz` |
+| **macOS (Intel)** | `MeowDesk-macOS-x64.tar.gz` |
+| **Ubuntu x64** | `MeowDesk-Ubuntu-x64.tar.gz` |
 
-Right-click a cat to customize · Drag to move · Tray icon for click-through, sound, and quit.
+### First launch
+
+The downloads are not code-signed, so your system may warn you the first time. You can compare the file with `SHA256SUMS.txt` on the release page, or [build it yourself](#%EF%B8%8F-build--run).
+
+**Windows** — double-click the file. If SmartScreen appears, choose **More info → Run anyway**.
+
+**macOS** — extract the file, then run this in its folder:
+
+```bash
+xattr -d com.apple.quarantine meodesk   # skip if it says "No such xattr"
+./meodesk
+```
+
+Allow it in **System Settings → Privacy & Security → Input Monitoring** (and **Accessibility** if asked), then open it again so the cats can react to your typing.
+
+**Ubuntu** — extract the file, then run:
+
+```bash
+sudo apt install -y libayatana-appindicator3-1   # tray icon
+./meodesk
+```
+
+The cats read input through X11. On a Wayland session they may not react to typing in other apps.
+
+### Controls
+
+**Right-click** a cat for settings · **Drag** to move it · **Tray icon** to hide the cats, turn on click-through, or quit.
+
+---
+
+## 🔒 Privacy
+
+The cats need to notice key presses, so here is exactly what happens:
+
+- **Your typing is never recorded.** MeowDesk uses each key press to pick a paw, then only adds one to a counter. It does not save which keys you pressed.
+- **Nothing leaves your computer.** There is no account, no telemetry, and no network code.
+- **App activity is off by default.** If you turn it on, MeowDesk also saves the names of the apps you use and for how long.
+
+Settings and daily counts are plain JSON files that you can read or delete:
+
+| OS | Folder |
+|---|---|
+| Windows | `%LOCALAPPDATA%\MeoDeskNative` |
+| macOS | `~/Library/Application Support/MeoDesk` |
+| Ubuntu | `~/.local/share/meodesk` |
 
 ---
 
@@ -66,4 +113,6 @@ cargo run --release --locked
 
 ## 📄 License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The bundled [Fredoka](https://github.com/hafontia/Fredoka-One) font uses the [SIL Open Font License](assets/fonts/OFL.txt).
+
+Inspired by Bongo Cat.

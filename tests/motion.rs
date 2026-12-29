@@ -138,3 +138,20 @@ fn counts_petting_and_nap_transitions_once_per_session() {
     assert!(chomped.eating);
     assert_eq!(m.take_events(), (0, 0, 1));
 }
+
+#[test]
+fn settled_sleep_is_ambient_and_input_restores_full_frame_rate() {
+    let mut c = Controls::default();
+    let mut m = Motion::new("bongo_classic", None, 1, 0);
+    m.step(&c, 600_000, 0.016, view());
+    assert!(m.animating && !m.ambient, "easing into sleep stays smooth");
+    let mut now = 600_000;
+    for _ in 0..200 {
+        now += 16;
+        m.step(&c, now, 0.016, view());
+    }
+    assert!(m.animating && m.ambient);
+    c.event(TapKind::LeftPaw, now);
+    m.step(&c, now, 0.016, view());
+    assert!(m.animating && !m.ambient);
+}

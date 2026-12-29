@@ -66,7 +66,7 @@ pub fn set_auto_start(enabled: bool) {
         };
         let _ = std::fs::create_dir_all(&dir);
         let content = format!(
-            "[Desktop Entry]\nType=Application\nName=MeoDesk\nExec=\"{}\"\nX-GNOME-Autostart-enabled=true\n",
+            "[Desktop Entry]\nType=Application\nName=MeowDesk\nExec=\"{}\"\nX-GNOME-Autostart-enabled=true\n",
             exe.to_string_lossy()
         );
         let _ = std::fs::write(&desktop, content);
@@ -295,7 +295,7 @@ impl LinuxInputHook {
             .spawn(move || unsafe {
                 let dpy = xlib::XOpenDisplay(ptr::null());
                 if dpy.is_null() {
-                    eprintln!("MeoDesk: X11 display unavailable; global input reactions disabled.");
+                    eprintln!("MeowDesk: X11 display unavailable; global input reactions disabled.");
                     return;
                 }
                 let root = xlib::XDefaultRootWindow(dpy);

@@ -164,6 +164,8 @@ pub struct Motion {
     seed: u64,
     pose: Pose,
     pub animating: bool,
+    /// Only the slow sleep animation is moving, so a low frame rate is enough.
+    pub ambient: bool,
     hat: String,
 }
 fn between(seed: &mut u64, [lo, hi]: [u64; 2]) -> u64 {
@@ -290,6 +292,7 @@ impl Motion {
             seed,
             pose: initial,
             animating: false,
+            ambient: false,
             hat,
         };
         for (i, range) in m.intervals().into_iter().enumerate() {
@@ -560,7 +563,7 @@ impl Motion {
         } else {
             "eyes"
         };
-        let mut active = pet || sleep || eating || fish_animating;
+        let mut active = pet || eating || fish_animating;
         let reduced = dt.is_infinite();
         let dt = if reduced { 1.0 } else { dt.clamp(0.001, 0.05) };
         macro_rules! channel {
@@ -696,7 +699,8 @@ impl Motion {
         t.was_asleep = a.asleep;
         a.purr = t.purr.sin() * 0.45;
         a.vfx = t.vfx;
-        self.animating = active && !reduced;
+        self.ambient = sleep && !active && !reduced;
+        self.animating = (active || sleep) && !reduced;
         *a
     }
 }

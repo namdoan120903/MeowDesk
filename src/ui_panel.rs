@@ -1,5 +1,5 @@
 //! 100% pure-Rust native Settings Panel rendered via `tiny-skia`, `resvg`, and `fontdue`.
-//! Matches the MeoDesk dark lavender palette, 4-tab layout (Stats / Cats / Gear / Settings),
+//! Matches the MeowDesk dark lavender palette, 4-tab layout (Stats / Cats / Gear / Settings),
 //! and live vector cat/gear previews with zero WebView dependency.
 
 use std::collections::HashMap;
@@ -21,7 +21,7 @@ use crate::domain::types::{
 pub const PANEL_LOGICAL_W: f32 = 362.0;
 pub const PANEL_LOGICAL_H: f32 = 410.0;
 
-// Exact MeoDesk palette from overlay.css
+// Exact MeowDesk palette from overlay.css
 const C_BASE: [u8; 4] = [0x21, 0x1e, 0x2b, 255];
 const C_BORDER: [u8; 4] = [0x51, 0x49, 0x60, 255];
 const C_TAB_BG: [u8; 4] = [0x17, 0x15, 0x20, 255];
@@ -543,7 +543,7 @@ impl UiPanel {
 
         // 1. Header
         self.draw_svg("paw", ICON_PAW, 16.0, 11.0, 23.0, 23.0, None);
-        self.draw_text_centered_y("MeoDesk", 47.0, 10.0, 26.0, 20.0, true, C_WHITE, None);
+        self.draw_text_centered_y("MeowDesk", 47.0, 10.0, 26.0, 20.0, true, C_WHITE, None);
 
         // Quick Hide pill button next to Close X
         let hide_hover = self.hover == Some(HitTarget::HideCats);

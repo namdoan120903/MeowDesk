@@ -1,7 +1,29 @@
 use windows_sys::Win32::Foundation::RECT;
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
 
 use crate::platform::Rect;
+
+/// Work area of the monitor showing most of `r`, or the closest one if it was unplugged.
+pub fn work_area_near(r: Rect) -> Option<Rect> {
+    let rect = RECT {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    };
+    unsafe {
+        let mut info: MONITORINFO = core::mem::zeroed();
+        info.cbSize = core::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
+            return None;
+        }
+        let w = info.rcWork;
+        Some(Rect::new(w.left, w.top, w.right, w.bottom))
+    }
+}
 
 pub fn query_primary_work_area() -> Option<Rect> {
     unsafe {

@@ -385,7 +385,7 @@ impl MacInputHook {
                     }
                 } else {
                     eprintln!(
-                        "MeoDesk: grant Input Monitoring / Accessibility permission in System Settings for global keyboard reactions. Falling back to cursor tracking."
+                        "MeowDesk: grant Input Monitoring / Accessibility permission in System Settings for global keyboard reactions. Falling back to cursor tracking."
                     );
                     while bg.running.load(Ordering::Relaxed) {
                         let (x, y) = current_cursor();

@@ -1,7 +1,6 @@
 #![cfg(any(target_os = "macos", target_os = "linux"))]
 
 use std::{
-    collections::BTreeMap,
     io,
     sync::{mpsc, Arc},
     time::{Duration, Instant},
@@ -46,8 +45,7 @@ fn date() -> String {
 }
 
 fn save(store: &AtomicJsonStore, e: &CompanionEngine) -> io::Result<()> {
-    store.save_profile_atomic(e.profile())?;
-    store.save_day_stats_atomic(e.today())
+    store.save_all(e.profile(), e.today())
 }
 
 fn build_tray_icon() -> Option<Icon> {
@@ -139,7 +137,7 @@ mod native_surface {
     impl NativeSurface {
         pub fn attach(window: &Window) -> Self {
             let gtk_win = window.gtk_window();
-            if let Some(screen) = gtk_win.screen() {
+            if let Some(screen) = GtkWindowExt::screen(gtk_win) {
                 if let Some(visual) = screen.rgba_visual() {
                     gtk_win.set_visual(Some(&visual));
                 }
@@ -233,7 +231,7 @@ impl DesktopPet {
         ghost_lock: bool,
     ) -> io::Result<Self> {
         let mut builder = WindowBuilder::new()
-            .with_title("MeoDesk")
+            .with_title("MeowDesk")
             .with_decorations(false)
             .with_transparent(true)
             .with_always_on_top(true)
@@ -283,7 +281,7 @@ impl DesktopPet {
     }
 
     fn paint(&mut self, pose: Pose, settings: &UserSettings) {
-        if self.last == Some(pose) {
+        if self.last.is_some_and(|drawn| pose.looks_like(&drawn)) {
             return;
         }
         self.art.draw_with_desk(
@@ -311,7 +309,7 @@ struct DesktopPanel {
 impl DesktopPanel {
     fn create(target: &EventLoopWindowTarget<UserEvent>) -> io::Result<Self> {
         let mut builder = WindowBuilder::new()
-            .with_title("MeoDesk · Settings")
+            .with_title("MeowDesk · Settings")
             .with_decorations(false)
             .with_transparent(true)
             .with_always_on_top(true)
@@ -412,7 +410,7 @@ impl DesktopNudge {
             .clamp(area.left + 8, (area.right - w - 8).max(area.left));
         let y = (anchor.top - h - 8).clamp(area.top + 8, (area.bottom - h - 8).max(area.top));
         let mut builder = WindowBuilder::new()
-            .with_title("MeoDesk · Break")
+            .with_title("MeowDesk · Break")
             .with_decorations(false)
             .with_transparent(true)
             .with_always_on_top(true)
@@ -445,6 +443,8 @@ impl DesktopNudge {
     }
 }
 
+const TRAY_TIP: &str = "MeowDesk · Right-click a cat to open settings";
+
 struct TrayState {
     _tray: TrayIcon,
     hide_item: MenuItem,
@@ -461,7 +461,7 @@ impl TrayState {
     fn new(s: &UserSettings, proxy: EventLoopProxy<UserEvent>) -> Option<Self> {
         let menu = Menu::new();
         let hide_item = MenuItem::new("Hide Cats", true, None);
-        let open_item = MenuItem::new("Open MeoDesk Panel", true, None);
+        let open_item = MenuItem::new("Open MeowDesk Panel", true, None);
         let reset_item = MenuItem::new("Reset Cat Position", true, None);
         let ghost_item = CheckMenuItem::new("Click-Through Mode", true, s.ghost_lock, None);
         let focus_item = CheckMenuItem::new(
@@ -472,7 +472,7 @@ impl TrayState {
         );
         let sound_item = CheckMenuItem::new("Sound Effects", true, s.sound_enabled, None);
         let corner_item = MenuItem::new("Switch Corner", true, None);
-        let quit_item = MenuItem::new("Quit MeoDesk", true, None);
+        let quit_item = MenuItem::new("Quit MeowDesk", true, None);
 
         let _ = menu.append_items(&[
             &hide_item,
@@ -489,7 +489,7 @@ impl TrayState {
 
         let mut builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("MeoDesk · Right-click a cat to open settings");
+            .with_tooltip(TRAY_TIP);
         if let Some(icon) = build_tray_icon() {
             builder = builder.with_icon(icon);
         }
@@ -520,6 +520,30 @@ impl TrayState {
     }
 }
 
+/// Usable area of the monitor under the center of `r`; the primary one if it was unplugged.
+fn area_near(
+    target: &EventLoopWindowTarget<UserEvent>,
+    primary: platform::Rect,
+    r: platform::Rect,
+) -> platform::Rect {
+    let (x, y) = ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    if primary.contains(x, y) {
+        return primary;
+    }
+    let main = target.primary_monitor();
+    target
+        .available_monitors()
+        .filter(|m| main.as_ref() != Some(m))
+        .map(|m| {
+            let scale = m.scale_factor();
+            let pos = m.position().to_logical::<i32>(scale);
+            let size = m.size().to_logical::<i32>(scale);
+            platform::Rect::new(pos.x, pos.y, pos.x + size.width, pos.y + size.height)
+        })
+        .find(|area| area.contains(x, y))
+        .unwrap_or(primary)
+}
+
 pub fn run() -> io::Result<()> {
     #[allow(unused_mut)]
     let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
@@ -530,7 +554,13 @@ pub fn run() -> io::Result<()> {
 
     let base = platform::data_dir()?;
     let store = AtomicJsonStore::new(base)?;
-    let mut profile = store.load_or_default_profile();
+    // Two running copies would overwrite each other's progress.
+    let Some(instance) = store.lock_instance()? else {
+        // Bring back hidden cats, so opening the app again always shows something.
+        return store.request_show();
+    };
+    store.take_show_request();
+    let mut profile = store.load_or_default_profile()?;
     let all = cats();
     let active = &mut profile.settings.active_cats;
     active.retain(|id| all.iter().any(|c| c.id == *id));
@@ -540,13 +570,12 @@ pub fn run() -> io::Result<()> {
     }
     profile.equip_mode = EquipMode::Pinned(active[0].clone());
     let mut engine =
-        CompanionEngine::new(profile, store.load_or_default_today(&date()), all.clone());
+        CompanionEngine::new(profile, store.load_or_default_today(&date())?, all.clone());
 
-    let mut positions: BTreeMap<String, (i32, i32)> =
-        std::fs::read(store.base_dir().join("positions.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+    let mut positions = store.load_positions()?;
+    let mut saved_positions = positions.clone();
+    let mut unsaved_days: Vec<DailyStats> = Vec::new();
+    let mut failed_saves = 0;
 
     let tray = TrayState::new(&engine.profile().settings, proxy);
 
@@ -578,6 +607,8 @@ pub fn run() -> io::Result<()> {
     let period = 1.0 / 60.0f32;
 
     event_loop.run(move |event, target, control_flow| {
+        // Hold the instance lock for as long as the event loop runs.
+        let _ = &instance;
         if reset {
             pets.clear();
             let s = &engine.profile().settings;
@@ -589,9 +620,15 @@ pub fn run() -> io::Result<()> {
                 .get(&s.active_cats[0])
                 .copied()
                 .unwrap_or_else(|| layout::compute_overlay_origin(area, (w, h), s.corner, 12));
+            let near = |x: i32, y: i32| {
+                area_near(target, area, platform::Rect::new(x, y, x + w, y + h))
+            };
+            let home = near(mx, my);
             for (i, id) in s.active_cats.iter().enumerate() {
-                let (x, y) = positions.get(id).copied().unwrap_or((
-                    if mx - i as i32 * (w + 8) >= area.left {
+                let saved = positions.get(id).copied();
+                let bounds = saved.map_or(home, |(x, y)| near(x, y));
+                let (x, y) = saved.unwrap_or((
+                    if mx - i as i32 * (w + 8) >= home.left {
                         mx - i as i32 * (w + 8)
                     } else {
                         mx + i as i32 * (w + 8)
@@ -599,8 +636,8 @@ pub fn run() -> io::Result<()> {
                     my,
                 ));
                 let pos = (
-                    x.clamp(area.left, (area.right - w).max(area.left)),
-                    y.clamp(area.top, (area.bottom - h).max(area.top)),
+                    x.clamp(bounds.left, (bounds.right - w).max(bounds.left)),
+                    y.clamp(bounds.top, (bounds.bottom - h).max(bounds.top)),
                 );
                 let now = start.elapsed().as_millis() as u64;
                 let motion = Motion::new(
@@ -612,6 +649,9 @@ pub fn run() -> io::Result<()> {
                 if let Ok(pet) =
                     DesktopPet::create(target, id.clone(), pos, (w, h), motion, s.ghost_lock)
                 {
+                    if hidden {
+                        pet.window.set_visible(false);
+                    }
                     pets.push(pet);
                 }
             }
@@ -850,10 +890,12 @@ pub fn run() -> io::Result<()> {
             }
             Event::LoopDestroyed => {
                 input.shutdown();
-                let _ = std::fs::write(
-                    store.base_dir().join("positions.json"),
-                    serde_json::to_vec(&positions).unwrap_or_default(),
-                );
+                for day in &unsaved_days {
+                    let _ = store.save_day_stats_atomic(day);
+                }
+                if positions != saved_positions {
+                    let _ = store.save_positions(&positions);
+                }
                 let _ = save(&store, &engine);
                 return;
             }
@@ -864,14 +906,14 @@ pub fn run() -> io::Result<()> {
         let (seq, rx_pos, ry_pos) = input.last_right_click();
         if seq != last_click {
             last_click = seq;
-            if engine.profile().settings.ghost_lock {
+            if engine.profile().settings.ghost_lock && !hidden {
                 if let Some(idx) = pets.iter().position(|p| p.rect().contains(rx_pos, ry_pos)) {
                     open_anchor = Some(idx);
                 }
             }
         }
 
-        if let Some(anchor_idx) = open_anchor {
+        if let Some(anchor_idx) = open_anchor.filter(|&i| i < pets.len()) {
             if panel.as_ref().is_some_and(|p| p.visible) {
                 if let Some(p) = &mut panel {
                     p.hide();
@@ -883,7 +925,8 @@ pub fn run() -> io::Result<()> {
                     }
                 }
                 if let Some(p) = &mut panel {
-                    p.show(anchor_idx, &pets, area, &engine);
+                    let near = area_near(target, area, pets[anchor_idx].rect());
+                    p.show(anchor_idx, &pets, near, &engine);
                 }
             }
         }
@@ -925,7 +968,8 @@ pub fn run() -> io::Result<()> {
             PanelAction::AlignCats => {
                 if !pets.is_empty() {
                     let main = pets[0].rect();
-                    let xs = layout::aligned_positions(main, area, pets.len() - 1);
+                    let near = area_near(target, area, main);
+                    let xs = layout::aligned_positions(main, near, pets.len() - 1);
                     for (pet, x) in pets.iter_mut().zip(xs) {
                         pet.pos = (x, main.top);
                         positions.insert(pet.id.clone(), (x, main.top));
@@ -1015,8 +1059,13 @@ pub fn run() -> io::Result<()> {
             let s = &engine.profile().settings;
             let sample =
                 platform::sample_foreground_app(s.smart_focus_consent, s.browser_keyword_nudge);
-            let (snap, events) = engine.tick_with_app(
-                &date(),
+            if let Some(day) = store.change_day(engine.today(), &date(), &mut unsaved_days) {
+                engine.set_today(day);
+            }
+            // Until the new day can be read, keep counting on the current one.
+            let day = engine.today().date.clone();
+            let (snap, _) = engine.tick_with_app(
+                &day,
                 input.drain_delta(),
                 sample.as_ref().map(|a| a.0),
                 sample.as_ref().and_then(|a| a.1.as_deref()),
@@ -1033,19 +1082,37 @@ pub fn run() -> io::Result<()> {
                 && snap.streak_seconds >= next_break_secs
                 && !pets.is_empty()
             {
-                nudge = DesktopNudge::show(target, pets[0].rect(), area).ok();
+                let main = pets[0].rect();
+                nudge = DesktopNudge::show(target, main, area_near(target, area, main)).ok();
                 next_break_secs = snap.streak_seconds + 45 * 60;
             }
             if nudge.as_ref().is_some_and(|n| Instant::now() >= n.expires_at) {
                 nudge = None;
             }
-            for ev in events {
-                if let DomainEvent::DailyRollover { completed_day } = ev {
-                    let _ = store.save_day_stats_atomic(&completed_day);
+            // A briefly locked file must not close the app. Keep the data and retry.
+            unsaved_days.retain(|day| store.save_day_stats_atomic(day).is_err());
+            if now / 60000 != tick / 60000 {
+                let failed_before = failed_saves;
+                failed_saves = if save(&store, &engine).is_ok() { 0 } else { failed_saves + 1 };
+                if let Some(t) = &tray {
+                    if failed_saves == 3 {
+                        let _ = t._tray.set_tooltip(Some("MeowDesk · Progress can't be saved"));
+                    } else if failed_saves == 0 && failed_before >= 3 {
+                        let _ = t._tray.set_tooltip(Some(TRAY_TIP));
+                    }
                 }
             }
-            if now / 60000 != tick / 60000 {
-                let _ = save(&store, &engine);
+            if store.take_show_request() && hidden {
+                hidden = false;
+                if let Some(t) = &tray {
+                    t.hide_item.set_text("Hide Cats");
+                }
+                for pet in &pets {
+                    pet.window.set_visible(true);
+                }
+            }
+            if positions != saved_positions && store.save_positions(&positions).is_ok() {
+                saved_positions = positions.clone();
             }
             tick = now;
             if let Some(p) = &mut panel {
@@ -1075,8 +1142,9 @@ pub fn run() -> io::Result<()> {
         }
 
         let mut animate = false;
+        let mut ambient = false;
         let mut pet_events: Vec<(String, u32, u32, u32)> = Vec::new();
-        for (i, p) in pets.iter_mut().enumerate() {
+        for (i, p) in pets.iter_mut().enumerate().filter(|_| !hidden) {
             let rect = rects[i].1;
             if moved && fish_drag != Some(i) && !s.ghost_lock {
                 p.motion.hover(
@@ -1101,7 +1169,8 @@ pub fn run() -> io::Result<()> {
             if ep > 0 || en > 0 || et > 0 {
                 pet_events.push((p.id.clone(), ep, en, et));
             }
-            animate |= p.motion.animating;
+            animate |= p.motion.animating && !p.motion.ambient;
+            ambient |= p.motion.ambient;
             p.paint(pose, s);
         }
         for (id, ep, en, et) in pet_events {
@@ -1119,6 +1188,11 @@ pub fn run() -> io::Result<()> {
 
         let wait_ms = if animate {
             16
+        } else if ambient {
+            50
+        } else if hidden {
+            previous = None;
+            250
         } else {
             previous = None;
             if now.saturating_sub(controls.activity) < 750 {

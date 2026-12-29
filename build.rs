@@ -1,7 +1,25 @@
 use std::{env, fs, path::Path};
 
+/// Gives the .exe its icon, and its name in Task Manager and file properties.
+#[cfg(windows)]
+fn embed_windows_resources() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    winresource::WindowsResource::new()
+        .set_icon("assets/icon.ico")
+        .set("ProductName", "MeowDesk")
+        .set("FileDescription", "MeowDesk")
+        .set("OriginalFilename", "meodesk.exe")
+        .set("LegalCopyright", "MIT License")
+        .compile()
+        .unwrap();
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=assets");
+    #[cfg(windows)]
+    embed_windows_resources();
     let mut entries = Vec::new();
     for d in fs::read_dir("assets").unwrap() {
         let dir = d.unwrap().path();

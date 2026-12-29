@@ -4,8 +4,10 @@ use meodesk::{
     domain::{
         catalog::cats,
         engine::CompanionEngine,
-        types::{CatOutfit, DailyStats, ProfileState, SmartFocusConsent},
+        types::{CatMood, CatOutfit, DailyStats, ProfileState, SmartFocusConsent},
     },
+    motion::{Controls, Motion, View},
+    platform::{Rect as Area, TapKind},
     ui_panel::UiPanel,
 };
 use resvg::tiny_skia::*;
@@ -356,6 +358,224 @@ fn render_panel_preview() {
     ui.pixels.save_png("docs/panel.png").unwrap();
 }
 
+/// Encodes flat-colored art with one shared palette, storing only what changed per frame.
+fn save_gif(path: &str, frames: &[Pixmap], delay_cs: u16) {
+    use std::collections::HashMap;
+    let (w, h) = (frames[0].width() as usize, frames[0].height() as usize);
+    let rgb = |c: &PremultipliedColorU8| [c.red(), c.green(), c.blue()];
+    let bucket = |c: [u8; 3]| c.map(|v| v >> 3);
+    let mut counts: HashMap<[u8; 3], usize> = HashMap::new();
+    for frame in frames {
+        for c in frame.pixels() {
+            *counts.entry(rgb(c)).or_default() += 1;
+        }
+    }
+    // Each bucket of similar colors is represented by its most common exact color.
+    let mut buckets: HashMap<[u8; 3], (usize, [u8; 3], usize)> = HashMap::new();
+    for (&c, &n) in &counts {
+        let e = buckets.entry(bucket(c)).or_insert((0, c, 0));
+        e.0 += n;
+        if (n, c) > (e.2, e.1) {
+            (e.1, e.2) = (c, n);
+        }
+    }
+    let mut colors: Vec<_> = buckets.into_values().collect();
+    colors.sort_unstable_by(|a, b| b.cmp(a));
+    colors.truncate(255);
+    let palette: Vec<[u8; 3]> = colors.iter().map(|c| c.1).collect();
+    let index: HashMap<[u8; 3], u8> = counts
+        .keys()
+        .map(|&c| {
+            let distance = |p: &[u8; 3]| -> i32 {
+                p.iter().zip(c).map(|(a, b)| (*a as i32 - b as i32).pow(2)).sum()
+            };
+            let best = (0..palette.len()).min_by_key(|&i| distance(&palette[i])).unwrap();
+            (c, best as u8)
+        })
+        .collect();
+
+    let file = std::io::BufWriter::new(std::fs::File::create(path).unwrap());
+    let mut gif = gif::Encoder::new(file, w as u16, h as u16, &palette.concat()).unwrap();
+    gif.set_repeat(gif::Repeat::Infinite).unwrap();
+    const KEEP: u8 = 255;
+    let mut shown: Vec<u8> = Vec::new();
+    for frame in frames {
+        let next: Vec<u8> = frame.pixels().iter().map(|c| index[&rgb(c)]).collect();
+        let (mut l, mut t, mut r, mut b) = (w, h, 0, 0);
+        for i in (0..next.len()).filter(|&i| shown.get(i) != Some(&next[i])) {
+            (l, r) = (l.min(i % w), r.max(i % w + 1));
+            (t, b) = (t.min(i / w), b.max(i / w + 1));
+        }
+        if l >= r {
+            (l, t, r, b) = (0, 0, 1, 1);
+        }
+        let buffer: Vec<u8> = (t..b)
+            .flat_map(|y| (l..r).map(move |x| y * w + x))
+            .map(|i| if shown.get(i) == Some(&next[i]) { KEEP } else { next[i] })
+            .collect();
+        gif.write_frame(&gif::Frame {
+            delay: delay_cs,
+            dispose: gif::DisposalMethod::Keep,
+            transparent: Some(KEEP),
+            left: l as u16,
+            top: t as u16,
+            width: (r - l) as u16,
+            height: (b - t) as u16,
+            buffer: buffer.into(),
+            ..Default::default()
+        })
+        .unwrap();
+        shown = next;
+    }
+}
+
+fn draw_cursor(pm: &mut Pixmap, x: f32, y: f32) {
+    let mut pb = PathBuilder::new();
+    pb.move_to(x, y);
+    for (dx, dy) in [(0., 20.), (4.7, 15.8), (8., 23.), (11.4, 21.4), (8.2, 14.4), (14.4, 14.2)] {
+        pb.line_to(x + dx, y + dy);
+    }
+    pb.close();
+    let path = pb.finish().unwrap();
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(255, 255, 255, 255);
+    pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    paint.set_color_rgba8(20, 16, 28, 255);
+    let stroke = Stroke { width: 1.6, line_join: LineJoin::Round, ..Default::default() };
+    pm.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+}
+
+/// Plays the real motion engine through a short script: typing, mouse, petting, napping.
+fn render_demo(bold: &Option<Font>, regular: &Option<Font>) {
+    const W: f32 = 720.0;
+    const H: f32 = 270.0;
+    const CAT_Y: f32 = 124.0;
+    const STEP: u64 = 10;
+    const FRAME: u64 = 50;
+    const MOUSE: u64 = 3_200;
+    const PET: u64 = 5_600;
+    const NAP: u64 = 8_000;
+    const END: u64 = 11_000;
+    const TEXT: &str = "hello! we live on your desktop now";
+    let area = Area::new(0, 0, W as i32, H as i32);
+    let mut cast: Vec<_> = [
+        ("popcat", "chef", "", ""),
+        ("catjam", "tangerine", "shades", "boba"),
+        ("bongo_classic", "sprout", "", "coffee"),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, (cat, hat, glasses, prop))| {
+        let outfit = CatOutfit {
+            hat: Some(hat.to_string()),
+            glasses: (!glasses.is_empty()).then(|| glasses.to_string()),
+            prop: (!prop.is_empty()).then(|| prop.to_string()),
+            ..Default::default()
+        };
+        let x = 18.0 + i as f32 * 231.0;
+        (*cat, outfit, x, Painter::window(222, 124), Motion::new(cat, Some(hat), 7 + i as u64, 0))
+    })
+    .collect();
+    let mut controls = Controls::default();
+    let mut frames = Vec::new();
+    let mut typed = 0;
+    let mut clicked = false;
+    for t in (0..END).step_by(STEP as usize) {
+        // Skip ahead to when the cats have been left alone long enough to fall asleep.
+        let now = if t < NAP { t } else { t + 600_000 };
+        let secs = |from: u64| (t - from) as f32 / 1000.0;
+        let cursor = if (MOUSE..PET).contains(&t) {
+            let a = secs(MOUSE) * 2.6;
+            Some((W * 0.5 + a.sin() * 300.0, 128.0 - (a * 1.5).cos() * 92.0))
+        } else if (PET..NAP).contains(&t) {
+            Some((18.0 + 231.0 + 111.0 + (secs(PET) * 9.0).sin() * 46.0, CAT_Y + 44.0))
+        } else {
+            None
+        };
+        if t >= 300 && t < MOUSE && (t - 300) % 80 == 0 && typed < TEXT.len() {
+            let left = typed % 2 == 0;
+            let (up, down) = if left {
+                (TapKind::RightPawUp, TapKind::LeftPaw)
+            } else {
+                (TapKind::LeftPawUp, TapKind::RightPaw)
+            };
+            controls.event(up, now);
+            controls.event(down, now);
+            typed += 1;
+        }
+        if t == MOUSE {
+            controls.event(TapKind::LeftPawUp, now);
+            controls.event(TapKind::RightPawUp, now);
+        }
+        if let Some((x, y)) = cursor {
+            controls.pointer((x as i32, y as i32), area, now);
+            if !clicked && t >= MOUSE + 1_500 {
+                controls.event(TapKind::MouseClick, now);
+                clicked = true;
+            }
+        }
+        controls.settle(now);
+        let draw = t % FRAME == 0;
+        let mut poses = Vec::new();
+        for (_, _, x, _, motion) in &mut cast {
+            if let (Some((cx, cy)), true) = (cursor, t >= PET) {
+                motion.hover((cx - *x) / 222.0, (cy - CAT_Y) / 124.0, now);
+            }
+            poses.push(motion.step(
+                &controls,
+                now,
+                STEP as f32 / 1000.0,
+                View {
+                    rect: Area::new(0, 0, 222, 124),
+                    drag: false,
+                    buddy: 0,
+                    follow: true,
+                    mood: CatMood::ChillVibing,
+                },
+            ));
+        }
+        if !draw {
+            continue;
+        }
+        let mut pm = Pixmap::new(W as u32, H as u32).unwrap();
+        pm.fill(Color::from_rgba8(BG[0], BG[1], BG[2], 255));
+        let caption = match t {
+            _ if t < MOUSE => "They type when you type",
+            _ if t < PET => "They follow your mouse",
+            _ if t < NAP => "They love head pats",
+            _ => "They nap when you're away",
+        };
+        draw_text(&mut pm, bold, caption, 26.0, 18.0, 22.0, PINK);
+        fill_rrect(&mut pm, 24.0, 56.0, W - 48.0, 44.0, 12.0, CARD);
+        stroke_rrect(&mut pm, 24.5, 56.5, W - 49.0, 43.0, 12.0, BORDER);
+        draw_text(&mut pm, regular, &TEXT[..typed], 40.0, 67.0, 18.0, WHITE);
+        if t < MOUSE && t / 250 % 2 == 0 {
+            let x = 41.0 + measure(regular, &TEXT[..typed], 18.0);
+            fill_rrect(&mut pm, x, 67.0, 2.0, 22.0, 1.0, PINK);
+        }
+        for ((cat, outfit, x, painter, _), pose) in cast.iter_mut().zip(poses) {
+            painter.draw(cat, outfit, pose);
+            pm.draw_pixmap(
+                *x as i32,
+                CAT_Y as i32,
+                painter.pixels.as_ref(),
+                &PixmapPaint::default(),
+                Transform::identity(),
+                None,
+            );
+        }
+        if let Some((x, y)) = cursor {
+            draw_cursor(&mut pm, x, y);
+        }
+        frames.push(pm);
+    }
+    // Stills for checking the script without a GIF viewer.
+    for (name, t) in [("type", 1_500), ("mouse", 4_300), ("pet", 7_200), ("nap", 10_200)] {
+        frames[(t / FRAME) as usize].save_png(format!("target/demo_{name}.png")).unwrap();
+    }
+    save_gif("docs/demo.gif", &frames, (FRAME / 10) as u16);
+}
+
 fn render_app_icons() {
     let svg = include_str!("../assets/icon.svg");
     let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
@@ -374,5 +594,6 @@ fn main() {
     render_gear_poster(&bold, &regular);
     render_panel_preview();
     render_app_icons();
-    println!("Generated docs/cats.png, docs/gear.png, docs/panel.png, assets/tray.png");
+    render_demo(&bold, &regular);
+    println!("Generated docs/cats.png, docs/gear.png, docs/panel.png, docs/demo.gif, assets/tray.png");
 }

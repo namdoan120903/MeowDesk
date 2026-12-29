@@ -83,6 +83,11 @@ impl CompanionEngine {
         &self.profile
     }
 
+    /// Switches to another day, continuing from whatever was already recorded for it.
+    pub fn set_today(&mut self, today: DailyStats) {
+        self.today = today;
+    }
+
     pub fn today(&self) -> &DailyStats {
         &self.today
     }

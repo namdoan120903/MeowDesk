@@ -10,6 +10,7 @@ use std::{
     io,
     mem::{size_of, zeroed},
     ptr::{null, null_mut},
+    sync::atomic::{AtomicU32, Ordering},
     time::Instant,
 };
 use windows_sys::Win32::{
@@ -39,10 +40,53 @@ unsafe fn refresh_period() -> f32 {
         1. / 60.
     }
 }
+/// Picks how many screen refreshes each frame lasts, so motion is evenly paced on any display.
+/// It measures the compositor because the reported rate can be wrong: monitors may differ,
+/// and laptops change their refresh rate on the fly.
+struct Pacer {
+    samples: [f32; 15],
+    next: usize,
+    last: Option<Instant>,
+}
+impl Pacer {
+    fn new(period: f32) -> Self {
+        Self {
+            samples: [period; 15],
+            next: 0,
+            last: None,
+        }
+    }
+    fn record(&mut self, period: f32) {
+        self.samples[self.next] = period;
+        self.next = (self.next + 1) % self.samples.len();
+    }
+    /// The slowest even pace that stays at about 50 fps or more, or every refresh below that.
+    fn refreshes(&self) -> u32 {
+        // The median ignores the odd late or missed refresh.
+        let mut sorted = self.samples;
+        sorted.sort_by(f32::total_cmp);
+        (0.0204 / sorted[sorted.len() / 2]).clamp(1., 20.) as u32
+    }
+    /// Waits for the next frame. False when the compositor is not pacing us.
+    unsafe fn wait(&mut self, full_rate: bool) -> bool {
+        let start = Instant::now();
+        for _ in 0..if full_rate { 1 } else { self.refreshes() } {
+            if DwmFlush() < 0 {
+                return false;
+            }
+            let now = Instant::now();
+            if let Some(last) = self.last.replace(now) {
+                self.record(now.duration_since(last).as_secs_f32());
+            }
+        }
+        start.elapsed().as_micros() > 200
+    }
+}
 fn date() -> String {
     chrono::Local::now().format("%Y-%m-%d").to_string()
 }
 
+static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 const TRAY: u32 = WM_APP + 1;
 const DISMISS: u32 = WM_APP + 3;
 const MENU: u32 = WM_APP + 2;
@@ -64,7 +108,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             }
             0
         }
-        _ => DefWindowProcW(h, m, w, l),
+        _ => {
+            // Explorer restarted and dropped every tray icon.
+            if m != 0 && m == TASKBAR_CREATED.load(Ordering::Relaxed) {
+                PostMessageW(h, MENU, 3, 0);
+            }
+            DefWindowProcW(h, m, w, l)
+        }
     }
 }
 // Keep one top-down DIB per window and reuse it until the scale changes.
@@ -169,7 +219,7 @@ impl Pet {
         })
     }
     unsafe fn paint(&mut self, pose: Pose, settings: &UserSettings) -> io::Result<()> {
-        if self.last == Some(pose) {
+        if self.last.is_some_and(|drawn| pose.looks_like(&drawn)) {
             return Ok(());
         }
         self.art.draw_with_desk(
@@ -257,7 +307,7 @@ impl Panel {
         let h = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             wide("MeoDeskPanel").as_ptr(),
-            wide("MeoDesk · Settings").as_ptr(),
+            wide("MeowDesk · Settings").as_ptr(),
             WS_POPUP,
             -32000,
             -32000,
@@ -383,7 +433,7 @@ impl Pet {
 unsafe fn tray_menu(pet: &Pet, s: &UserSettings, hidden: bool) -> i32 {
     let root = CreatePopupMenu();
     entry(root, 10, if hidden { "Show Cats" } else { "Hide Cats" }, false);
-    entry(root, 1, "Open MeoDesk Panel", false);
+    entry(root, 1, "Open MeowDesk Panel", false);
     entry(root, 2, "Reset Cat Position", false);
     AppendMenuW(root, MF_SEPARATOR, 0, null());
     entry(root, 3, "Click-Through Mode", s.ghost_lock);
@@ -396,7 +446,7 @@ unsafe fn tray_menu(pet: &Pet, s: &UserSettings, hidden: bool) -> i32 {
     entry(root, 5, "Sound Effects", s.sound_enabled);
     entry(root, 6, "Switch Corner", false);
     AppendMenuW(root, MF_SEPARATOR, 0, null());
-    entry(root, 9, "Quit MeoDesk", false);
+    entry(root, 9, "Quit MeowDesk", false);
     let mut pt = zeroed();
     GetCursorPos(&mut pt);
     SetForegroundWindow(pet.h);
@@ -439,7 +489,7 @@ impl BreakNudge {
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
             wide("MeoDeskNudge").as_ptr(),
-            wide("MeoDesk · Break").as_ptr(),
+            wide("MeowDesk · Break").as_ptr(),
             WS_POPUP,
             x,
             y,
@@ -498,11 +548,27 @@ unsafe extern "system" fn nudge_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
 }
 
 fn save(store: &AtomicJsonStore, e: &CompanionEngine) -> io::Result<()> {
-    store.save_profile_atomic(e.profile())?;
-    store.save_day_stats_atomic(e.today())
+    store.save_all(e.profile(), e.today())
 }
 pub unsafe fn run() -> io::Result<()> {
+    let result = run_app();
+    if let Err(e) = &result {
+        // Release builds have no console, so an error would otherwise be invisible.
+        MessageBoxW(
+            null_mut(),
+            wide(&format!("MeowDesk stopped because of an error:\n{e}")).as_ptr(),
+            wide("MeowDesk").as_ptr(),
+            MB_ICONERROR,
+        );
+    }
+    result
+}
+unsafe fn run_app() -> io::Result<()> {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    TASKBAR_CREATED.store(
+        RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()),
+        Ordering::Relaxed,
+    );
     let name = wide("MeoDeskNative");
     let class = WNDCLASSW {
         lpfnWndProc: Some(proc),
@@ -544,7 +610,13 @@ pub unsafe fn run() -> io::Result<()> {
     let mut last_click = 0;
     let base = platform::data_dir()?;
     let store = AtomicJsonStore::new(base)?;
-    let mut profile = store.load_or_default_profile();
+    // Two running copies would overwrite each other's progress.
+    let Some(_instance) = store.lock_instance()? else {
+        // Bring back hidden cats, so opening the app again always shows something.
+        return store.request_show();
+    };
+    store.take_show_request();
+    let mut profile = store.load_or_default_profile()?;
     let all = cats();
     let active = &mut profile.settings.active_cats;
     active.retain(|id| all.iter().any(|c| c.id == *id));
@@ -554,12 +626,12 @@ pub unsafe fn run() -> io::Result<()> {
     }
     profile.equip_mode = EquipMode::Pinned(active[0].clone());
     let mut engine =
-        CompanionEngine::new(profile, store.load_or_default_today(&date()), all.clone());
-    let mut positions: std::collections::BTreeMap<String, (i32, i32)> =
-        std::fs::read(store.base_dir().join("positions.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        CompanionEngine::new(profile, store.load_or_default_today(&date())?, all.clone());
+    let mut positions = store.load_positions()?;
+    let mut saved_positions = positions.clone();
+    let mut unsaved_days: Vec<DailyStats> = Vec::new();
+    let mut failed_saves = 0;
+    let mut failure: Option<io::Error> = None;
     let (tx, rx) = std::sync::mpsc::sync_channel(128);
     let input = PlatformInputHook::start(tx);
     let start = Instant::now();
@@ -601,13 +673,14 @@ pub unsafe fn run() -> io::Result<()> {
     if tray.hIcon.is_null() {
         tray.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
     }
-    let tip = wide("MeoDesk · Right-click to open settings");
+    let tip = wide("MeowDesk · Right-click to open settings");
     tray.szTip[..tip.len()].copy_from_slice(&tip);
     let mut reset = true;
     // Use the display period for the first step after input wakes a settled cat.
     let mut period = refresh_period();
     let mut previous = None;
     let mut synced = false;
+    let mut pacer = Pacer::new(period);
     'app: loop {
         if reset {
             Shell_NotifyIconW(NIM_DELETE, &tray);
@@ -625,9 +698,15 @@ pub unsafe fn run() -> io::Result<()> {
                 .get(&s.active_cats[0])
                 .copied()
                 .unwrap_or_else(|| layout::compute_overlay_origin(area, (w, h), s.corner, 12));
+            let near = |x: i32, y: i32| {
+                platform::work_area_near(platform::Rect::new(x, y, x + w, y + h)).unwrap_or(area)
+            };
+            let home = near(mx, my);
             for (i, id) in s.active_cats.iter().enumerate() {
-                let (x, y) = positions.get(id).copied().unwrap_or((
-                    if mx - i as i32 * (w + 8) >= area.left {
+                let saved = positions.get(id).copied();
+                let bounds = saved.map_or(home, |(x, y)| near(x, y));
+                let (x, y) = saved.unwrap_or((
+                    if mx - i as i32 * (w + 8) >= home.left {
                         mx - i as i32 * (w + 8)
                     } else {
                         mx + i as i32 * (w + 8)
@@ -635,8 +714,8 @@ pub unsafe fn run() -> io::Result<()> {
                     my,
                 ));
                 let pos = POINT {
-                    x: x.clamp(area.left, (area.right - w).max(area.left)),
-                    y: y.clamp(area.top, (area.bottom - h).max(area.top)),
+                    x: x.clamp(bounds.left, (bounds.right - w).max(bounds.left)),
+                    y: y.clamp(bounds.top, (bounds.bottom - h).max(bounds.top)),
                 };
                 let now = start.elapsed().as_millis() as u64;
                 let motion = Motion::new(
@@ -645,8 +724,16 @@ pub unsafe fn run() -> io::Result<()> {
                     chrono::Local::now().timestamp_micros() as u64 + i as u64,
                     now,
                 );
-                pets.push(Pet::create(id.clone(), pos, scale, motion)?);
+                match Pet::create(id.clone(), pos, scale, motion) {
+                    Ok(pet) => pets.push(pet),
+                    Err(e) => failure = Some(e),
+                }
             }
+            // Leave through the normal exit so progress is saved first.
+            if pets.is_empty() {
+                break 'app;
+            }
+            failure = None;
             tray.hWnd = pets[0].h;
             if Shell_NotifyIconW(NIM_ADD, &tray) != 0 && s.ghost_lock {
                 for p in &pets {
@@ -665,6 +752,7 @@ pub unsafe fn run() -> io::Result<()> {
         while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
             if msg.message == WM_DISPLAYCHANGE {
                 period = refresh_period();
+                pacer = Pacer::new(period);
                 previous = None;
             }
             if msg.message == WM_QUIT {
@@ -724,6 +812,11 @@ pub unsafe fn run() -> io::Result<()> {
                     MENU => {
                         if msg.wParam == 0 {
                             open_anchor = Some(i);
+                            continue;
+                        }
+                        if msg.wParam == 3 {
+                            // Every cat window reports this; adding twice is harmless.
+                            Shell_NotifyIconW(NIM_ADD, &tray);
                             continue;
                         }
                         if msg.wParam == 2 {
@@ -810,7 +903,7 @@ pub unsafe fn run() -> io::Result<()> {
                             _ => continue,
                         }
                         engine.update_settings(s);
-                        save(&store, &engine)?;
+                        let _ = save(&store, &engine);
                     }
                     WM_LBUTTONDOWN => {
                         let (x, y) = input.cursor_pos();
@@ -881,7 +974,7 @@ pub unsafe fn run() -> io::Result<()> {
         let (seq, x, y) = input.last_right_click();
         if seq != last_click {
             last_click = seq;
-            if engine.profile().settings.ghost_lock {
+            if engine.profile().settings.ghost_lock && !hidden {
                 if let Some(idx) = pets.iter().position(|p| p.rect().contains(x, y)) {
                     open_anchor = Some(idx);
                 }
@@ -900,14 +993,15 @@ pub unsafe fn run() -> io::Result<()> {
                             MessageBoxW(
                                 null_mut(),
                                 wide(&e.to_string()).as_ptr(),
-                                wide("MeoDesk").as_ptr(),
+                                wide("MeowDesk").as_ptr(),
                                 MB_ICONERROR,
                             );
                         }
                     }
                 }
                 if let Some(v) = &mut panel {
-                    let _ = v.show(anchor_idx, &pets, area, &engine);
+                    let near = platform::work_area_near(pets[anchor_idx].rect()).unwrap_or(area);
+                    let _ = v.show(anchor_idx, &pets, near, &engine);
                 }
             }
         }
@@ -944,7 +1038,8 @@ pub unsafe fn run() -> io::Result<()> {
             }
             PanelAction::AlignCats => {
                 let main = pets[0].rect();
-                let xs = layout::aligned_positions(main, area, pets.len() - 1);
+                let near = platform::work_area_near(main).unwrap_or(area);
+                let xs = layout::aligned_positions(main, near, pets.len() - 1);
                 for (pet, x) in pets.iter_mut().zip(xs) {
                     pet.pos = POINT { x, y: main.top };
                     positions.insert(pet.id.clone(), (x, main.top));
@@ -999,7 +1094,7 @@ pub unsafe fn run() -> io::Result<()> {
                 if let Some(mode) = equip_mode {
                     engine.set_equip_mode(mode);
                 }
-                save(&store, &engine)?;
+                let _ = save(&store, &engine);
                 if let Some(v) = &mut panel {
                     if hide_after {
                         v.hide();
@@ -1015,7 +1110,10 @@ pub unsafe fn run() -> io::Result<()> {
         }
 
         let now = start.elapsed().as_millis() as u64;
-        input.acknowledge();
+        // While hidden and silent, poll slowly instead of waking for every input.
+        if !hidden || engine.profile().settings.sound_enabled {
+            input.acknowledge();
+        }
         let point = input.cursor_pos();
         if point != controls.cursor {
             controls.pointer(point, area, now);
@@ -1039,8 +1137,13 @@ pub unsafe fn run() -> io::Result<()> {
             let s = &engine.profile().settings;
             let sample =
                 platform::sample_foreground_app(s.smart_focus_consent, s.browser_keyword_nudge);
-            let (snap, events) = engine.tick_with_app(
-                &date(),
+            if let Some(day) = store.change_day(engine.today(), &date(), &mut unsaved_days) {
+                engine.set_today(day);
+            }
+            // Until the new day can be read, keep counting on the current one.
+            let day = engine.today().date.clone();
+            let (snap, _) = engine.tick_with_app(
+                &day,
                 input.drain_delta(),
                 sample.as_ref().map(|a| a.0),
                 sample.as_ref().and_then(|a| a.1.as_deref()),
@@ -1057,19 +1160,38 @@ pub unsafe fn run() -> io::Result<()> {
                 && snap.streak_seconds >= next_break_secs
                 && !pets.is_empty()
             {
-                nudge = BreakNudge::show(pets[0].rect(), area).ok();
+                let main = pets[0].rect();
+                let near = platform::work_area_near(main).unwrap_or(area);
+                nudge = BreakNudge::show(main, near).ok();
                 next_break_secs = snap.streak_seconds + 45 * 60;
             }
             if nudge.as_ref().is_some_and(|n| Instant::now() >= n.expires_at) {
                 nudge = None;
             }
-            for ev in events {
-                if let DomainEvent::DailyRollover { completed_day } = ev {
-                    store.save_day_stats_atomic(&completed_day)?
+            // A briefly locked file must not close the app. Keep the data and retry.
+            unsaved_days.retain(|day| store.save_day_stats_atomic(day).is_err());
+            if now / 60000 != tick / 60000 {
+                failed_saves = if save(&store, &engine).is_ok() { 0 } else { failed_saves + 1 };
+                // One miss is usually a scanner holding the file. Speak up when it persists.
+                if failed_saves == 3 {
+                    let mut note = tray;
+                    note.uFlags = NIF_INFO;
+                    note.dwInfoFlags = NIIF_WARNING;
+                    let title = wide("MeowDesk");
+                    let text = wide("Progress can't be saved. Check disk space and folder access.");
+                    note.szInfoTitle[..title.len()].copy_from_slice(&title);
+                    note.szInfo[..text.len()].copy_from_slice(&text);
+                    Shell_NotifyIconW(NIM_MODIFY, &note);
                 }
             }
-            if now / 60000 != tick / 60000 {
-                save(&store, &engine)?
+            if store.take_show_request() && hidden {
+                hidden = false;
+                for pet in &pets {
+                    ShowWindow(pet.h, SW_SHOWNOACTIVATE);
+                }
+            }
+            if positions != saved_positions && drag.is_none() && store.save_positions(&positions).is_ok() {
+                saved_positions = positions.clone();
             }
             tick = now;
             if let Some(v) = &mut panel {
@@ -1101,8 +1223,9 @@ pub unsafe fn run() -> io::Result<()> {
             buddies = layout::compute_buddy_directions(&rects, 48);
         }
         let mut animate = false;
+        let mut ambient = false;
         let mut pet_events: Vec<(String, u32, u32, u32)> = Vec::new();
-        for (i, p) in pets.iter_mut().enumerate() {
+        for (i, p) in pets.iter_mut().enumerate().filter(|_| !hidden) {
             let rect = rects[i].1;
             let dragging = drag.is_some_and(|d| d.0 == i);
             if moved && !dragging && fish_drag != Some(i) && !s.ghost_lock {
@@ -1128,8 +1251,10 @@ pub unsafe fn run() -> io::Result<()> {
             if ep > 0 || en > 0 || et > 0 {
                 pet_events.push((p.id.clone(), ep, en, et));
             }
-            animate |= p.motion.animating;
-            p.paint(pose, s)?;
+            animate |= p.motion.animating && !p.motion.ambient;
+            ambient |= p.motion.ambient;
+            // Presenting can fail briefly while the display changes. The next step retries.
+            let _ = p.paint(pose, s);
         }
         for (id, ep, en, et) in pet_events {
             for _ in 0..ep {
@@ -1146,23 +1271,31 @@ pub unsafe fn run() -> io::Result<()> {
         // Wait once for the entire batch, never once per pet. The hook thread
         // collects input while DWM presents, so the next step reads the newest point.
         if animate {
-            let wait_start = Instant::now();
-            let ok = DwmFlush() >= 0;
-            if ok && (wait_start.elapsed().as_micros() > 200 || !synced) {
-                synced = true;
+            // Dragging follows the cursor at the full refresh rate.
+            let blocked = pacer.wait(drag.is_some() || fish_drag.is_some());
+            // One instant return just means the frame ended right at a refresh.
+            if blocked || synced {
+                synced = blocked;
                 continue;
             }
             // A disabled compositor or a non-blocking remote session must not spin.
-            synced = false;
-            let left = (period - frame.elapsed().as_secs_f32()).max(0.001);
+            pacer = Pacer::new(period);
+            let left = (period.max(1. / 60.) - frame.elapsed().as_secs_f32()).max(0.001);
             std::thread::sleep(std::time::Duration::from_secs_f32(left));
         } else {
-            previous = None;
+            if !ambient {
+                previous = None;
+            }
+            pacer.last = None;
             synced = false;
             MsgWaitForMultipleObjectsEx(
                 0,
                 null(),
-                if now - controls.activity < 750 {
+                if hidden {
+                    250
+                } else if ambient {
+                    50
+                } else if now - controls.activity < 750 {
                     16
                 } else {
                     60
@@ -1174,9 +1307,69 @@ pub unsafe fn run() -> io::Result<()> {
     }
     Shell_NotifyIconW(NIM_DELETE, &tray);
     input.shutdown();
-    std::fs::write(
-        store.base_dir().join("positions.json"),
-        serde_json::to_vec(&positions)?,
-    )?;
-    save(&store, &engine)
+    for day in &unsaved_days {
+        let _ = store.save_day_stats_atomic(day);
+    }
+    if positions != saved_positions {
+        let _ = store.save_positions(&positions);
+    }
+    let saved = save(&store, &engine);
+    failure.map_or(saved, Err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fps(pacer: &Pacer, hz: f32) -> f32 {
+        hz / pacer.refreshes() as f32
+    }
+
+    #[test]
+    fn common_refresh_rates_get_a_steady_smooth_pace() {
+        for hz in [
+            50., 59.94, 60., 75., 85., 90., 100., 120., 144., 155., 160., 165., 170., 175., 180., 185.,
+            200., 240., 280., 300., 360., 480., 500., 540.,
+        ] {
+            let mut pacer = Pacer::new(1. / hz);
+            let expected = pacer.refreshes();
+            assert!((48. ..=101.).contains(&fps(&pacer, hz)), "{hz} Hz");
+            // Timer noise and an occasional missed refresh must not change the pace.
+            for i in 0..500 {
+                let noise = [0., 0.00008, -0.00006, 0.00003, -0.00008][i % 5];
+                let missed = if i % 11 == 0 { 2. } else { 1. };
+                pacer.record(missed / hz + noise);
+                // Above 300 Hz one refresh more or less is under 3.4 ms.
+                let slack = (hz > 300.) as u32;
+                let drift = pacer.refreshes().abs_diff(expected);
+                assert!(drift <= slack, "{hz} Hz, refresh {i}");
+            }
+        }
+        assert_eq!(Pacer::new(1. / 185.).refreshes(), 3);
+        assert_eq!(Pacer::new(1. / 30.).refreshes(), 1);
+    }
+
+    #[test]
+    fn pace_follows_the_measured_rate_not_the_reported_one() {
+        // Reported as 185 Hz while the compositor really runs at 60, then the reverse.
+        let mut pacer = Pacer::new(1. / 185.);
+        (0..8).for_each(|_| pacer.record(1. / 60.));
+        assert_eq!(pacer.refreshes(), 1);
+        (0..8).for_each(|_| pacer.record(1. / 185.));
+        assert_eq!(pacer.refreshes(), 3);
+    }
+
+    /// Run on a real display: cargo test --bin meodesk -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn measure_this_display() {
+        unsafe {
+            let mut pacer = Pacer::new(refresh_period());
+            let start = Instant::now();
+            let blocked = (0..150).filter(|_| pacer.wait(false)).count();
+            let fps = 150. / start.elapsed().as_secs_f32();
+            let hz = 1. / refresh_period();
+            println!("reported {hz:.0} Hz, {} refreshes per frame, {fps:.1} fps, blocked {blocked}/150", pacer.refreshes());
+        }
+    }
 }

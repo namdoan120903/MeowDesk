@@ -20,7 +20,7 @@ pub use win32_focus::sample_foreground_app;
 #[cfg(target_os = "windows")]
 pub use win32_input::Win32InputHook as PlatformInputHook;
 #[cfg(target_os = "windows")]
-pub use win32_window::query_primary_work_area;
+pub use win32_window::{query_primary_work_area, work_area_near};
 
 #[cfg(target_os = "macos")]
 pub use macos::{
@@ -37,7 +37,7 @@ pub use linux::{
 use std::io;
 use std::path::PathBuf;
 
-/// Returns the platform-appropriate persistent data directory for MeoDesk profiles and stats.
+/// Returns the platform-appropriate persistent data directory for MeowDesk profiles and stats.
 pub fn data_dir() -> io::Result<PathBuf> {
     #[cfg(target_os = "windows")]
     {
