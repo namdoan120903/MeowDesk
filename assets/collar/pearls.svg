@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="222" height="124" viewBox="-26 -12 222 124">
+<g transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)">
+  <circle cx="62.0" cy="70.8" r="3.5" fill="#fffaf0" stroke="#201e26" stroke-width="2.0"/>
+  <circle cx="67.8" cy="73.4" r="3.6" fill="#fffaf0" stroke="#201e26" stroke-width="2.0"/>
+  <circle cx="74.2" cy="75.4" r="3.7" fill="#fffaf0" stroke="#201e26" stroke-width="2.0"/>
+  <circle cx="80.8" cy="76.7" r="3.8" fill="#fffaf0" stroke="#201e26" stroke-width="2.0"/>
+  <circle cx="114.0" cy="70.8" r="3.5" fill="#fffaf0" stroke="#201e26" stroke-width="2.0"/>
+  <circle cx="108.2" cy="73.4" r="3.6" fill="#fffaf0" stroke="#201e26" stroke-width="2.0"/>
+  <circle cx="101.8" cy="75.4" r="3.7" fill="#fffaf0" stroke="#201e26" stroke-width="2.0"/>
+  <circle cx="95.2" cy="76.7" r="3.8" fill="#fffaf0" stroke="#201e26" stroke-width="2.0"/>
+  <path fill="#e3d3c8" d="M60.7 72.7 A2.4 2.4 0 0 0 64.2 71.8 A3.1 3.1 0 0 1 60.7 72.7 Z"/>
+  <path fill="#e3d3c8" d="M66.5 75.4 A2.5 2.5 0 0 0 70.1 74.4 A3.2 3.2 0 0 1 66.5 75.4 Z"/>
+  <path fill="#e3d3c8" d="M72.8 77.5 A2.5 2.5 0 0 0 76.5 76.5 A3.2 3.2 0 0 1 72.8 77.5 Z"/>
+  <path fill="#e3d3c8" d="M79.4 78.8 A2.6 2.6 0 0 0 83.2 77.8 A3.3 3.3 0 0 1 79.4 78.8 Z"/>
+  <path fill="#e3d3c8" d="M93.8 78.8 A2.6 2.6 0 0 0 97.6 77.8 A3.3 3.3 0 0 1 93.8 78.8 Z"/>
+  <path fill="#e3d3c8" d="M100.4 77.5 A2.5 2.5 0 0 0 104.1 76.5 A3.2 3.2 0 0 1 100.4 77.5 Z"/>
+  <path fill="#e3d3c8" d="M106.9 75.4 A2.5 2.5 0 0 0 110.5 74.4 A3.2 3.2 0 0 1 106.9 75.4 Z"/>
+  <path fill="#e3d3c8" d="M112.7 72.7 A2.4 2.4 0 0 0 116.2 71.8 A3.1 3.1 0 0 1 112.7 72.7 Z"/>
+  <circle cx="60.9" cy="69.6" r="1.0" fill="#ffffff"/>
+  <circle cx="66.7" cy="72.2" r="1.05" fill="#ffffff"/>
+  <circle cx="73.0" cy="74.2" r="1.1" fill="#ffffff"/>
+  <circle cx="79.6" cy="75.4" r="1.1" fill="#ffffff"/>
+  <circle cx="94.0" cy="75.4" r="1.1" fill="#ffffff"/>
+  <circle cx="100.6" cy="74.2" r="1.1" fill="#ffffff"/>
+  <circle cx="107.0" cy="72.2" r="1.05" fill="#ffffff"/>
+  <circle cx="112.9" cy="69.6" r="1.0" fill="#ffffff"/>
+  <path fill="#ff8fb1" d="M88 83.4 C83.4 80.5 82.2 76.6 84.7 75.2 C86.4 74.3 87.6 75.4 88 76.4 C88.4 75.4 89.6 74.3 91.3 75.2 C93.8 76.6 92.6 80.5 88 83.4 Z"/>
+  <defs><clipPath id="pl1"><path d="M88 83.4 C83.4 80.5 82.2 76.6 84.7 75.2 C86.4 74.3 87.6 75.4 88 76.4 C88.4 75.4 89.6 74.3 91.3 75.2 C93.8 76.6 92.6 80.5 88 83.4 Z"/></clipPath></defs>
+  <g clip-path="url(#pl1)">
+    <path fill="#db5e84" d="M88 75.8 H94.5 V84.2 H86 Q89 79.8 88 75.8 Z" opacity="0.55"/>
+    <ellipse cx="85.6" cy="77.0" rx="1.45" ry="0.95" transform="rotate(-25 85.6 77.0)" fill="#ffd8e4"/>
+  </g>
+  <path fill="none" stroke="#201e26" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round" d="M88 83.4 C83.4 80.5 82.2 76.6 84.7 75.2 C86.4 74.3 87.6 75.4 88 76.4 C88.4 75.4 89.6 74.3 91.3 75.2 C93.8 76.6 92.6 80.5 88 83.4 Z"/>
+</g>
+</svg>

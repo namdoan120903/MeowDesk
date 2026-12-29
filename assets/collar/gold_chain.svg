@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="222" height="124" viewBox="-26 -12 222 124">
+<g transform="translate(88 80) scale(0.78 0.78) translate(-88 -76)">
+  <ellipse cx="62" cy="71.2" rx="5.2" ry="3.2" transform="rotate(24 62 71.2)" fill="#ffd447" stroke="#201e26" stroke-width="2.1"/>
+  <ellipse cx="114" cy="71.2" rx="5.2" ry="3.2" transform="rotate(-24 114 71.2)" fill="#ffd447" stroke="#201e26" stroke-width="2.1"/>
+  <ellipse cx="68.8" cy="74.0" rx="5.4" ry="3.3" transform="rotate(18 68.8 74.0)" fill="#e8a724" stroke="#201e26" stroke-width="2.1"/>
+  <ellipse cx="107.2" cy="74.0" rx="5.4" ry="3.3" transform="rotate(-18 107.2 74.0)" fill="#e8a724" stroke="#201e26" stroke-width="2.1"/>
+  <ellipse cx="76.0" cy="76.0" rx="5.5" ry="3.4" transform="rotate(10 76.0 76.0)" fill="#ffd447" stroke="#201e26" stroke-width="2.1"/>
+  <ellipse cx="100.0" cy="76.0" rx="5.5" ry="3.4" transform="rotate(-10 100.0 76.0)" fill="#ffd447" stroke="#201e26" stroke-width="2.1"/>
+  <ellipse cx="82.8" cy="77.0" rx="5.2" ry="3.3" transform="rotate(4 82.8 77.0)" fill="#e8a724" stroke="#201e26" stroke-width="2.1"/>
+  <ellipse cx="93.2" cy="77.0" rx="5.2" ry="3.3" transform="rotate(-4 93.2 77.0)" fill="#e8a724" stroke="#201e26" stroke-width="2.1"/>
+  <ellipse cx="61.2" cy="70.2" rx="2.4" ry="0.9" transform="rotate(24 61.2 70.2)" fill="#fff5bd"/>
+  <ellipse cx="68.0" cy="72.9" rx="2.5" ry="0.9" transform="rotate(18 68.0 72.9)" fill="#fff5bd"/>
+  <ellipse cx="75.3" cy="74.8" rx="2.6" ry="0.95" transform="rotate(10 75.3 74.8)" fill="#fff5bd"/>
+  <ellipse cx="100.4" cy="74.8" rx="2.6" ry="0.95" transform="rotate(-10 100.4 74.8)" fill="#fff5bd"/>
+  <ellipse cx="107.6" cy="72.9" rx="2.5" ry="0.9" transform="rotate(-18 107.6 72.9)" fill="#fff5bd"/>
+  <ellipse cx="114.4" cy="70.2" rx="2.4" ry="0.9" transform="rotate(-24 114.4 70.2)" fill="#fff5bd"/>
+  <path fill="#ffd447" d="M83.0 79.4 A5.0 5.0 0 1 1 93.0 79.4 A5.0 5.0 0 1 1 83.0 79.4 Z"/>
+  <defs><clipPath id="gc1"><path d="M83.0 79.4 A5.0 5.0 0 1 1 93.0 79.4 A5.0 5.0 0 1 1 83.0 79.4 Z"/></clipPath></defs>
+  <g clip-path="url(#gc1)">
+    <path fill="#e09b1c" d="M82 81.0 Q88 83.2 94 79.4 L94 85.5 H82 Z"/>
+    <ellipse cx="86.1" cy="76.8" rx="1.9" ry="1.05" transform="rotate(-25 86.1 76.8)" fill="#fff5bd"/>
+  </g>
+  <path fill="none" stroke="#201e26" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" d="M83.0 79.4 A5.0 5.0 0 1 1 93.0 79.4 A5.0 5.0 0 1 1 83.0 79.4 Z"/>
+  <path fill="#9e6610" d="M88 79.2 C86.6 79.2 85.8 80.2 86.4 81.1 C87.0 81.8 89.0 81.8 89.6 81.1 C90.2 80.2 89.4 79.2 88 79.2 Z"/>
+  <circle cx="86.0" cy="78.6" r="0.85" fill="#9e6610"/>
+  <circle cx="88.0" cy="77.8" r="0.85" fill="#9e6610"/>
+  <circle cx="90.0" cy="78.6" r="0.85" fill="#9e6610"/>
+</g>
+</svg>
