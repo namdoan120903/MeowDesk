@@ -381,6 +381,8 @@ pub fn run() -> io::Result<()> {
     let Some(session) = Session::open()? else {
         return Ok(());
     };
+    #[cfg(target_os = "linux")]
+    platform::hear_quit_signals();
     let mut app = App {
         session,
         pets: Vec::new(),
@@ -447,6 +449,11 @@ impl App {
             }
             // One frame for all the events that came together.
             Event::MainEventsCleared => {
+                #[cfg(target_os = "linux")]
+                if platform::asked_to_quit() {
+                    *flow = ControlFlow::Exit;
+                    return;
+                }
                 self.update(target);
                 let due = self.due.unwrap_or_else(Instant::now);
                 #[cfg(target_os = "linux")]
@@ -595,7 +602,9 @@ impl App {
         };
         let left = panel.unfocused_since.is_some_and(|at| at.elapsed() >= GONE);
         let (x, y) = self.session.input.cursor_pos();
+        // The click that opened the panel from the tray may only be counted now.
         let clicked_elsewhere = clicked
+            && !panel.is_new()
             && !panel.rect().contains(x, y)
             && !self.pets.iter().any(|p| p.rect().contains(x, y));
         if left || clicked_elsewhere {
@@ -613,7 +622,7 @@ impl App {
         match event {
             #[cfg(target_os = "linux")]
             WindowEvent::Focused(focused) => {
-                const STEADY: Duration = Duration::from_secs(1);
+                const STEADY: Duration = Duration::from_millis(400);
                 let had_it = panel.focused_since.take();
                 panel.unfocused_since = None;
                 if focused {
@@ -623,6 +632,12 @@ impl App {
                 } else if panel.visible && panel.is_new() {
                     NativeSurface::focus(&panel.window);
                 }
+            }
+            // The window manager can choose another place.
+            #[cfg(target_os = "linux")]
+            WindowEvent::Moved(position) if panel.visible => {
+                let p = position.to_logical::<f64>(panel.window.scale_factor());
+                panel.pos = (p.x.round() as i32, p.y.round() as i32);
             }
             WindowEvent::CloseRequested | WindowEvent::Focused(false) => {
                 if panel.visible {

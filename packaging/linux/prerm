@@ -1,5 +1,9 @@
 #!/bin/sh
 set -e
-if [ "$1" = remove ]; then
-    pkill -x meodesk || true
+if [ "$1" = remove ] && pkill -x meodesk; then
+    # It saves before it ends.
+    for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        pgrep -x meodesk > /dev/null || break
+        sleep 0.2
+    done
 fi

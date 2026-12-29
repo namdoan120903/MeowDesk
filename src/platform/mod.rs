@@ -38,9 +38,9 @@ pub use macos::{
 
 #[cfg(target_os = "linux")]
 pub use linux::{
-    animations_enabled, pictures_dir, prefer_x11, query_primary_work_area, reveal_file,
-    sample_foreground_app, set_auto_start, work_area_near, FullscreenWatch,
-    LinuxInputHook as PlatformInputHook,
+    animations_enabled, asked_to_quit, hear_quit_signals, pictures_dir, prefer_x11,
+    query_primary_work_area, reveal_file, sample_foreground_app, set_auto_start, work_area_near,
+    FullscreenWatch, LinuxInputHook as PlatformInputHook,
 };
 
 use std::{io, path::PathBuf};

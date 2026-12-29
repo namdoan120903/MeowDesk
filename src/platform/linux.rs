@@ -1,4 +1,4 @@
-use std::ffi::{c_int, c_ulong, CString};
+use std::ffi::{c_int, c_uint, c_ulong, c_void, CString};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
@@ -207,6 +207,36 @@ fn to_logical((x, y): (i32, i32)) -> (i32, i32) {
     (x / scale, y / scale)
 }
 
+static QUIT: AtomicBool = AtomicBool::new(false);
+
+// GLib is linked already, but its crate leaves this function out.
+extern "C" {
+    fn g_unix_signal_add(
+        signal: c_int,
+        handler: extern "C" fn(*mut c_void) -> c_int,
+        data: *mut c_void,
+    ) -> c_uint;
+}
+
+/// Lets the app save before it ends when the system, an update or Ctrl+C in a terminal stops it.
+/// Call this on the thread of the main loop.
+pub fn hear_quit_signals() {
+    extern "C" fn quit(_: *mut c_void) -> c_int {
+        QUIT.store(true, Ordering::Relaxed);
+        1
+    }
+    const SIGINT: c_int = 2;
+    const SIGTERM: c_int = 15;
+    for signal in [SIGINT, SIGTERM] {
+        // SAFETY: GLib allows both signals, and calls the handler from the main loop.
+        unsafe { g_unix_signal_add(signal, quit, std::ptr::null_mut()) };
+    }
+}
+
+pub fn asked_to_quit() -> bool {
+    QUIT.load(Ordering::Relaxed)
+}
+
 /// Chooses whether the desktop starts the app when the user signs in.
 pub fn set_auto_start(enabled: bool) -> io::Result<()> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
@@ -221,7 +251,7 @@ pub fn set_auto_start(enabled: bool) -> io::Result<()> {
     let exe = std::env::current_exe()?;
     std::fs::create_dir_all(&dir)?;
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=MeowDesk\nExec=\"{}\"\nX-GNOME-Autostart-enabled=true\n",
+        "[Desktop Entry]\nType=Application\nName=MeowDesk\nTryExec={0}\nExec=\"{0}\"\nX-GNOME-Autostart-enabled=true\n",
         exe.display()
     );
     std::fs::write(entry, text)

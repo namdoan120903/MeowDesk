@@ -150,6 +150,8 @@ mod native {
         see_through: Cell<bool>,
         /// The picture changed after that.
         outdated: Cell<bool>,
+        /// The picture changed after the window was last cut to its shape.
+        uncut: Cell<bool>,
         click_through: Cell<bool>,
     }
 
@@ -193,6 +195,7 @@ mod native {
                 shaped: Cell::new(None),
                 see_through: Cell::new(true),
                 outdated: Cell::new(true),
+                uncut: Cell::new(true),
                 click_through: Cell::new(false),
             }
         }
@@ -210,6 +213,7 @@ mod native {
             self.area.queue_draw();
 
             self.outdated.set(true);
+            self.uncut.set(true);
             self.follow(window, pixmap, (0., 0.));
         }
 
@@ -223,9 +227,11 @@ mod native {
             let changed = self.see_through.replace(see_through) != see_through;
             if changed {
                 self.outdated.set(true);
+                self.uncut.set(true);
             }
-            if !see_through && self.outdated.get() {
-                // This desktop would show a black box around the picture, so cut it off.
+            if !see_through && self.uncut.replace(false) {
+                // This desktop would show a black box around the picture, so cut it off. A faded
+                // cat would look black too, so all of it goes away until it is back.
                 gtk_win.shape_combine_region(Some(&covered(pixmap, scale, 128)));
             } else if see_through && changed {
                 gtk_win.shape_combine_region(None);
