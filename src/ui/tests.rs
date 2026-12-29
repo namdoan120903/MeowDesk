@@ -13,6 +13,7 @@ fn snapshot(active: usize) -> EngineSnapshot {
     let mut today = DailyStats::new("2026-12-29");
     today.keys = 5;
     today.cat_pets.insert("bongo_classic".into(), 2);
+    today.cat_keys.insert("popcat".into(), 3);
     CompanionEngine::new(profile, today).snapshot()
 }
 
@@ -94,10 +95,34 @@ fn stats_can_show_one_cat() {
     ui.stats_cat = Some("not on the desk".into());
     click(&mut ui, &HitTarget::StatsCat(cat.clone()), &snap);
     assert_eq!(ui.stats_cat, cat);
+    assert_eq!(ui.week_total(&snap.today).unwrap().keys, 3);
     assert_eq!(
         click(&mut ui, &HitTarget::FeedCat, &snap),
         PanelAction::FeedCat(cat)
     );
+}
+
+#[test]
+fn the_level_shows_its_progress_under_the_pointer() {
+    let snap = snapshot(2);
+    let mut ui = open(Tab::Stats, &snap);
+    let level = |ui: &UiPanel| {
+        ui.hits
+            .iter()
+            .find(|(_, t)| *t == HitTarget::Level)
+            .cloned()
+    };
+    assert_eq!(level(&ui), None, "all cats together have no level");
+    ui.stats_cat = Some("popcat".into());
+    ui.render(&snap);
+    let (area, _) = level(&ui).unwrap();
+    let before = ui.pixels().clone();
+    assert!(ui.on_pointer_move(area.x + 60., area.y + 10.));
+    ui.render(&snap);
+    assert_ne!(*ui.pixels(), before);
+    assert!(ui.on_pointer_leave());
+    ui.render(&snap);
+    assert_eq!(*ui.pixels(), before);
 }
 
 #[test]
@@ -112,6 +137,22 @@ fn week_view_adds_past_days_to_today_and_can_be_shared() {
         click(&mut ui, &HitTarget::ShareWeek, &snap),
         PanelAction::ShareWeek
     );
+}
+
+#[test]
+fn days_from_before_each_cat_was_counted_are_not_shared_as_zero() {
+    let snap = snapshot(2);
+    let mut ui = open(Tab::Stats, &snap);
+    ui.stats_cat = Some("popcat".into());
+    let keys = |week: Option<DailyStats>| week.unwrap().keys;
+    assert_eq!(keys(ui.week_total(&snap.today)), 3);
+    assert_eq!(keys(ui.week_to_share(&snap.today)), 605);
+
+    let mut day = DailyStats::new("2026-12-28");
+    day.keys = 100;
+    day.cat_keys.insert("popcat".into(), 40);
+    ui.set_past_days(Some(vec![day]));
+    assert_eq!(keys(ui.week_to_share(&snap.today)), 43);
 }
 
 #[test]
@@ -246,6 +287,17 @@ fn shots() {
         snap.today.keys = 7421;
         snap.today.clicks = 1210;
         snap.today.active_seconds = 14000;
+        for (cat, xp) in snap
+            .cat_progress
+            .values_mut()
+            .zip([84_814, 230, 0, 9_000_000])
+        {
+            cat.gain(xp);
+        }
+        let mine = &mut snap.today;
+        mine.cat_keys.insert("bongo_classic".into(), 5210);
+        mine.cat_clicks.insert("bongo_classic".into(), 802);
+        mine.cat_seconds.insert("bongo_classic".into(), 9300);
         snap.settings.smart_focus_consent = SmartFocusConsent::Granted;
         for (name, secs) in [
             ("Microsoft Edge", 7_380),
@@ -270,6 +322,15 @@ fn shots() {
             let file = dir.join(format!("{name}-{active}.png"));
             ui.pixels().save_png(file).unwrap();
         }
+        for week in [false, true] {
+            (ui.tab, ui.show_week) = (Tab::Stats, week);
+            ui.stats_cat = Some("bongo_classic".into());
+            ui.hover = week.then_some(HitTarget::Level);
+            ui.render(&snap);
+            let file = dir.join(format!("one-cat-{week}-{active}.png"));
+            ui.pixels().save_png(file).unwrap();
+        }
+        (ui.stats_cat, ui.hover) = (None, None);
         let week = ui.week_total(&snap.today).unwrap();
         for cat in [&cats()[0], cats().last().unwrap()] {
             let portrait = Portrait {

@@ -31,15 +31,15 @@ pub(super) fn normalize(profile: &mut ProfileState) {
         .or_insert(old_outfit);
 
     for cat in cats() {
-        profile.cat_progress.entry(cat.id.clone()).or_default();
+        let progress = profile.cat_progress.entry(cat.id.clone()).or_default();
+        progress.update_level();
     }
     // The first version had one level for all cats.
     if profile.schema_version < 2 {
         let progress = profile.cat_progress.entry(lead.clone()).or_default();
         if *progress == Default::default() {
-            progress.level = profile.level.max(1);
-            progress.current_xp = profile.current_xp;
             progress.total_xp = profile.total_lifetime_xp;
+            progress.update_level();
         }
         profile.schema_version = 2;
     }
@@ -74,13 +74,14 @@ mod tests {
             schema_version: 1,
             level: 5,
             current_xp: 320,
+            total_lifetime_xp: 13_000,
             equip_mode: EquipMode::Pinned("popcat".into()),
             ..Default::default()
         };
         normalize(&mut profile);
         assert_eq!(profile.settings.active_cats, ["popcat"]);
         assert_eq!(profile.cat_progress["popcat"].level, 5);
-        assert_eq!(profile.cat_progress["popcat"].current_xp, 320);
+        assert_eq!(profile.cat_progress["popcat"].total_xp, 13_000);
         assert_eq!(profile.cat_progress[DEFAULT_CAT_ID].level, 1);
         let once = profile.clone();
         normalize(&mut profile);

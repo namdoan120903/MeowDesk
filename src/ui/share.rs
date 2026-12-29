@@ -37,7 +37,7 @@ impl UiPanel {
             outfit: &snap.settings.outfit(&cat),
             desk: snap.settings.desk_skin,
         };
-        let picture = render_week_card(&self.week_total(&snap.today)?, name, portrait);
+        let picture = render_week_card(&self.week_to_share(&snap.today)?, name, portrait);
         let dir = platform::pictures_dir()?;
         let path = dir.join(format!("MeowDesk {name} {}.png", snap.today.date));
         std::fs::create_dir_all(dir).ok()?;

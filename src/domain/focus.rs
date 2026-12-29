@@ -16,7 +16,8 @@ const DISTRACTION_DECAY_SECS: u32 = 300;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FocusTickOutcome {
     pub streak_seconds: u32,
-    pub multiplier: f32,
+    /// Whether the user did something a short while ago, in whatever app.
+    pub is_present: bool,
     pub is_working: bool,
     pub category: WorkCategory,
     pub distraction_seconds: u32,
@@ -28,18 +29,6 @@ pub struct FocusTracker {
     idle_seconds: u32,
     distraction_seconds: u32,
     session_started: bool,
-}
-
-fn multiplier_for_streak(streak_seconds: u32) -> f32 {
-    if streak_seconds >= 3600 {
-        2.0
-    } else if streak_seconds >= 1800 {
-        1.5
-    } else if streak_seconds >= 900 {
-        1.25
-    } else {
-        1.0
-    }
 }
 
 impl FocusTracker {
@@ -93,7 +82,7 @@ impl FocusTracker {
 
         FocusTickOutcome {
             streak_seconds: self.streak_seconds,
-            multiplier: multiplier_for_streak(self.streak_seconds),
+            is_present: self.session_started && self.idle_seconds <= BASE_INPUT_GRACE_SECS,
             is_working,
             category,
             distraction_seconds: self.distraction_seconds,
@@ -104,21 +93,6 @@ impl FocusTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn multiplier_changes_at_15_30_and_60_minutes() {
-        let mut ft = FocusTracker::default();
-        for sec in 1..=3600 {
-            let out = ft.tick(true, None);
-            let expected = match sec {
-                1..=899 => 1.0,
-                900..=1799 => 1.25,
-                1800..=3599 => 1.5,
-                _ => 2.0,
-            };
-            assert_eq!(out.multiplier, expected);
-        }
-    }
 
     #[test]
     fn grants_180s_grace_in_vibe_code_vs_90s_in_input_only_mode() {
@@ -158,18 +132,17 @@ mod tests {
         assert!(out.streak_seconds > 0);
         out = ft.tick(false, None);
         assert_eq!(out.streak_seconds, 0);
-        assert_eq!(out.multiplier, 1.0);
     }
 
     #[test]
-    fn distraction_reduces_multiplier_after_five_minutes() {
+    fn distraction_shortens_the_streak_after_five_minutes() {
         let mut ft = FocusTracker::default();
         for _ in 0..1800 {
             ft.tick(true, Some(WorkCategory::VibeCode));
         }
         for sec in 1..=300 {
             let out = ft.tick(true, Some(WorkCategory::Distraction));
-            assert_eq!(out.multiplier, if sec < 300 { 1.5 } else { 1.25 });
+            assert_eq!(out.streak_seconds, if sec < 300 { 1800 } else { 900 });
         }
     }
 

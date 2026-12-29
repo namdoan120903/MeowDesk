@@ -74,6 +74,8 @@ enum HitTarget {
     Tab(Tab),
     StatsCat(Option<String>),
     FeedCat,
+    /// Shows the exact progress while the pointer is over it. A click does nothing.
+    Level,
     EnableAppTracking,
     ToggleWeek,
     ShareWeek,
@@ -201,6 +203,7 @@ impl UiPanel {
 
             HitTarget::StatsCat(cat) => self.stats_cat = cat,
             HitTarget::FeedCat => return PanelAction::FeedCat(self.stats_cat.clone()),
+            HitTarget::Level => {}
             HitTarget::ToggleWeek => {
                 self.show_week = !self.show_week;
                 self.share_failed = false;

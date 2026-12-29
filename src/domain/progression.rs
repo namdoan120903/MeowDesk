@@ -1,97 +1,76 @@
-use crate::domain::types::InputDelta;
+//! Experience and levels. The rules are the same for everyone, so levels can be compared:
+//! settings such as app tracking make no difference.
 
-pub const MAX_KEYS_PER_SEC: u32 = 18;
-pub const MAX_CLICKS_PER_SEC: u32 = 10;
-pub const SCROLL_TICKS_PER_XP: u32 = 3;
-pub const MOUSE_PX_PER_XP: u32 = 1_500;
-pub const HEARTBEAT_INTERVAL_SECS: u8 = 10;
-pub const HEARTBEAT_XP: u64 = 8;
-pub const MAX_ROSTER_LEVEL: u32 = 30;
+use super::types::{CatProgress, InputDelta};
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct XpAccumulator {
-    pub scroll_rem: u32,
-    pub distance_rem_px: u32,
-    pub heartbeat_elapsed_secs: u8,
+/// More than this in one second is no real work, for example a key that is held down.
+const MAX_KEYS_PER_SEC: u32 = 10;
+const MAX_CLICKS_PER_SEC: u32 = 5;
+const CLICK_XP: u32 = 2;
+
+/// What a cat gets for being petted or fed, and how often that counts in a day. All of it
+/// together is worth half an hour of the user's time, so work stays the main way to level up.
+const PET_XP: u64 = 30;
+const PETS_PER_DAY: u64 = 30;
+const TREAT_XP: u64 = 60;
+const TREATS_PER_DAY: u64 = 15;
+
+/// Level 2 needs this much, and level n needs (n - 1)³ times as much. An hour of work gives
+/// about level 4, a day 8, a month 20, and a year 45. Level 100 takes more than ten years.
+const CURVE: u64 = 200;
+/// Out of reach. It keeps a damaged save from asking for a level without end.
+const MAX_LEVEL: u32 = 10_000;
+
+/// One point for each second at work and each key, and two for each click. Time that the user
+/// is away, while the cats sleep, gives nothing.
+pub fn xp_for_second(input: &InputDelta, is_present: bool) -> u64 {
+    let keys = input.keys.min(MAX_KEYS_PER_SEC);
+    let clicks = input.clicks.min(MAX_CLICKS_PER_SEC);
+    u64::from(is_present) + u64::from(keys) + u64::from(clicks * CLICK_XP)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LevelProgressResult {
-    pub gained_xp: u64,
-    pub new_level: u32,
-    pub new_current_xp: u64,
-    pub levels_gained: Vec<u32>,
-    pub prestige_gained: u32,
+/// Experience for the pets and treats that one cat got during a day.
+pub fn xp_for_care(pets: u64, treats: u64) -> u64 {
+    pets.min(PETS_PER_DAY) * PET_XP + treats.min(TREATS_PER_DAY) * TREAT_XP
 }
 
-pub const BASE_LEVEL_XP: u64 = 150;
-pub const MAX_LEVEL_XP: u64 = 10_000_000;
-
-/// Exponential XP curve (2x per level) so each milestone feels earned:
-/// ♥1->2: 150, ♥2->3: 300, ♥3->4: 600, ♥4->5: 1,200, ♥5->6: 2,400, ...
-pub fn xp_for_next_level(level: u32) -> u64 {
-    let shift = level.saturating_sub(1).min(20);
-    BASE_LEVEL_XP
-        .saturating_mul(1_u64 << shift)
-        .min(MAX_LEVEL_XP)
+/// All the experience that a cat needs to reach a level.
+pub fn xp_at_level(level: u32) -> u64 {
+    let steps = u64::from(level.saturating_sub(1));
+    CURVE.saturating_mul(steps.saturating_pow(3))
 }
 
-pub fn apply_tick_xp(
-    level: u32,
-    current_xp: u64,
-    delta: &InputDelta,
-    active_heartbeat: bool,
-    multiplier: f32,
-    acc: &mut XpAccumulator,
-) -> LevelProgressResult {
-    let capped_keys = delta.keys.min(MAX_KEYS_PER_SEC) as u64;
-    let capped_clicks = delta.clicks.min(MAX_CLICKS_PER_SEC) as u64;
+pub fn level_for(total_xp: u64) -> u32 {
+    let mut level = (total_xp as f64 / CURVE as f64).cbrt() as u32 + 1;
+    // The root is not exact.
+    while xp_at_level(level) > total_xp {
+        level -= 1;
+    }
+    while xp_at_level(level + 1) <= total_xp {
+        level += 1;
+    }
+    level
+}
 
-    let total_scroll = acc.scroll_rem.saturating_add(delta.scroll_ticks);
-    let scroll_xp = (total_scroll / SCROLL_TICKS_PER_XP) as u64;
-    acc.scroll_rem = total_scroll % SCROLL_TICKS_PER_XP;
-
-    let total_dist = acc.distance_rem_px.saturating_add(delta.mouse_distance_px);
-    let dist_xp = (total_dist / MOUSE_PX_PER_XP) as u64;
-    acc.distance_rem_px = total_dist % MOUSE_PX_PER_XP;
-
-    let mut heartbeat_xp = 0_u64;
-    if active_heartbeat {
-        acc.heartbeat_elapsed_secs = acc.heartbeat_elapsed_secs.saturating_add(1);
-        if acc.heartbeat_elapsed_secs >= HEARTBEAT_INTERVAL_SECS {
-            acc.heartbeat_elapsed_secs = 0;
-            heartbeat_xp = HEARTBEAT_XP;
-        }
+impl CatProgress {
+    /// Works out the level again. Only the total counts.
+    pub fn update_level(&mut self) {
+        self.total_xp = self.total_xp.min(xp_at_level(MAX_LEVEL));
+        self.level = level_for(self.total_xp);
+        self.current_xp = self.total_xp - xp_at_level(self.level);
     }
 
-    let base_xp = capped_keys + capped_clicks + scroll_xp + dist_xp + heartbeat_xp;
-    let safe_mult = multiplier.clamp(1.0, 5.0) as f64;
-    let gained_xp = ((base_xp as f64) * safe_mult).round() as u64;
-
-    let mut new_level = level.max(1);
-    let mut pool_xp = current_xp.saturating_add(gained_xp);
-    let mut levels_gained = Vec::new();
-    let mut prestige_gained = 0_u32;
-
-    loop {
-        let needed = xp_for_next_level(new_level);
-        if pool_xp < needed {
-            break;
-        }
-        pool_xp -= needed;
-        new_level = new_level.saturating_add(1);
-        levels_gained.push(new_level);
-        if new_level > MAX_ROSTER_LEVEL {
-            prestige_gained = prestige_gained.saturating_add(1);
-        }
+    /// Returns whether the cat reached a new level.
+    pub fn gain(&mut self, xp: u64) -> bool {
+        let before = self.level;
+        self.total_xp = self.total_xp.saturating_add(xp);
+        self.update_level();
+        self.level > before
     }
 
-    LevelProgressResult {
-        gained_xp,
-        new_level,
-        new_current_xp: pool_xp,
-        levels_gained,
-        prestige_gained,
+    /// The experience between this level and the next one. `current_xp` is the part that is done.
+    pub fn level_size(&self) -> u64 {
+        xp_at_level(self.level + 1) - xp_at_level(self.level)
     }
 }
 
@@ -100,75 +79,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn xp_curve_matches_spec_milestones() {
-        assert_eq!(xp_for_next_level(1), 150);
-        assert_eq!(xp_for_next_level(2), 300);
-        assert_eq!(xp_for_next_level(3), 600);
-        assert_eq!(xp_for_next_level(5), 2_400);
-        assert_eq!(xp_for_next_level(10), 76_800);
-    }
-
-    #[test]
-    fn enforces_anti_spam_caps_for_keys_and_clicks() {
-        let mut acc = XpAccumulator::default();
-        let delta = InputDelta {
-            keys: 50,
-            clicks: 30,
-            scroll_ticks: 0,
-            mouse_distance_px: 0,
-        };
-        let res = apply_tick_xp(1, 0, &delta, false, 1.0, &mut acc);
-        assert_eq!(res.gained_xp, 28);
-        assert_eq!(res.new_level, 1);
-        assert_eq!(res.new_current_xp, 28);
-    }
-
-    #[test]
-    fn carries_over_scroll_distance_and_10s_heartbeat_remainders() {
-        let mut acc = XpAccumulator::default();
-        let d = InputDelta {
-            keys: 0,
-            clicks: 0,
-            scroll_ticks: 1,
-            mouse_distance_px: 600,
-        };
-
-        let r1 = apply_tick_xp(1, 0, &d, true, 1.0, &mut acc);
-        assert_eq!(r1.gained_xp, 0);
-        let r2 = apply_tick_xp(1, r1.new_current_xp, &d, true, 1.0, &mut acc);
-        assert_eq!(r2.gained_xp, 0);
-        let r3 = apply_tick_xp(1, r2.new_current_xp, &d, true, 1.0, &mut acc);
-        assert_eq!(r3.gained_xp, 2);
-        assert_eq!(acc.scroll_rem, 0);
-        assert_eq!(acc.distance_rem_px, 300);
-
-        let mut xp = r3.new_current_xp;
-        for i in 4..=10 {
-            let step = apply_tick_xp(1, xp, &InputDelta::default(), true, 1.0, &mut acc);
-            xp = step.new_current_xp;
-            if i == 10 {
-                assert_eq!(step.gained_xp, 8);
-            }
+    fn levels_start_exactly_at_their_experience() {
+        assert_eq!([0, 199, 200, 1_599, 1_600].map(level_for), [1, 1, 2, 2, 3]);
+        for level in 2..2_000 {
+            assert_eq!(level_for(xp_at_level(level)), level);
+            assert_eq!(level_for(xp_at_level(level) - 1), level - 1);
         }
-        assert_eq!(xp, 10);
     }
 
     #[test]
-    fn handles_multi_level_burst_and_post_lv30_prestige() {
-        let mut acc = XpAccumulator::default();
-        let res = apply_tick_xp(
-            29,
-            MAX_LEVEL_XP * 2 - 10,
-            &InputDelta {
-                keys: 10,
-                ..Default::default()
-            },
-            false,
-            2.0,
-            &mut acc,
-        );
-        assert_eq!(res.levels_gained, vec![30, 31]);
-        assert_eq!(res.new_level, 31);
-        assert_eq!(res.prestige_gained, 1);
+    fn levels_come_quickly_at_first_and_never_stop() {
+        // Seven hours a day with much typing.
+        let day = 72_000;
+        let levels = [day / 7, day, 22 * day, 250 * day].map(level_for);
+        assert_eq!(levels, [4, 8, 20, 45]);
+    }
+
+    #[test]
+    fn a_damaged_total_still_gives_a_level() {
+        let mut cat = CatProgress {
+            total_xp: u64::MAX,
+            ..Default::default()
+        };
+        cat.update_level();
+        assert_eq!((cat.level, cat.current_xp), (MAX_LEVEL, 0));
+        assert!(!cat.gain(u64::MAX));
+    }
+
+    #[test]
+    fn holding_a_key_or_waiting_gives_little() {
+        let input = |keys, clicks| InputDelta {
+            keys,
+            clicks,
+            ..Default::default()
+        };
+        assert_eq!(xp_for_second(&input(4, 1), true), 7);
+        assert_eq!(xp_for_second(&input(500, 500), true), 21);
+        assert_eq!(xp_for_second(&input(0, 0), false), 0);
+    }
+
+    #[test]
+    fn care_counts_up_to_half_an_hour_a_day() {
+        assert_eq!(xp_for_care(1, 1), 90);
+        assert_eq!(xp_for_care(1_000, 1_000), 30 * 60);
     }
 }

@@ -28,6 +28,14 @@ impl UiPanel {
             let portrait = Area::new(area.x + 5., area.y + 12., 96., 54.);
             self.draw_cat(snap, &cat.id, &outfit, portrait);
 
+            // Cats that never sat on the desk have no level to show.
+            let progress = snap.cat_progress.get(&cat.id);
+            if let Some(progress) = progress.filter(|p| p.total_xp > 0) {
+                let level = format!("Lv {}", progress.level);
+                let at = (area.x + 9., area.y + 6.);
+                self.canvas.text(&level, at, bold(11., MUTED));
+            }
+
             let middle = area.x + area.w * 0.5;
             let ink = if selected { PINK } else { WHITE };
             self.canvas

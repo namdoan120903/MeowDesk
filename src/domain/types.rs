@@ -291,6 +291,13 @@ pub struct DailyStats {
     pub naps: u64,
     #[serde(default)]
     pub treats: u64,
+    /// What was done while each cat was on the desk. Cats that sit together all count it.
+    #[serde(default)]
+    pub cat_keys: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub cat_clicks: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub cat_seconds: BTreeMap<String, u64>,
     #[serde(default)]
     pub cat_pets: BTreeMap<String, u64>,
     #[serde(default)]
@@ -315,6 +322,9 @@ impl DailyStats {
             pets: 0,
             naps: 0,
             treats: 0,
+            cat_keys: BTreeMap::new(),
+            cat_clicks: BTreeMap::new(),
+            cat_seconds: BTreeMap::new(),
             cat_pets: BTreeMap::new(),
             cat_naps: BTreeMap::new(),
             cat_treats: BTreeMap::new(),
@@ -322,6 +332,25 @@ impl DailyStats {
             longest_streak_seconds: 0,
             category_seconds: CategorySeconds::default(),
             app_seconds: BTreeMap::new(),
+        }
+    }
+
+    /// Whether the work of each cat is known. Version 0.3 only counted all of it together.
+    pub fn knows_cats(&self) -> bool {
+        self.keys == 0 || !self.cat_keys.is_empty()
+    }
+
+    /// The same day with the keys, clicks and time of one cat instead of all of them.
+    pub fn of_cat(&self, cat: &str) -> Self {
+        let of = |by_cat: &BTreeMap<String, u64>| by_cat.get(cat).copied().unwrap_or(0);
+        Self {
+            keys: of(&self.cat_keys),
+            clicks: of(&self.cat_clicks),
+            active_seconds: of(&self.cat_seconds).try_into().unwrap_or(u32::MAX),
+            pets: of(&self.cat_pets),
+            naps: of(&self.cat_naps),
+            treats: of(&self.cat_treats),
+            ..self.clone()
         }
     }
 
@@ -334,6 +363,9 @@ impl DailyStats {
         self.treats += day.treats;
         self.active_seconds = self.active_seconds.saturating_add(day.active_seconds);
         for (sum, more) in [
+            (&mut self.cat_keys, &day.cat_keys),
+            (&mut self.cat_clicks, &day.cat_clicks),
+            (&mut self.cat_seconds, &day.cat_seconds),
             (&mut self.cat_pets, &day.cat_pets),
             (&mut self.cat_naps, &day.cat_naps),
             (&mut self.cat_treats, &day.cat_treats),
@@ -348,6 +380,7 @@ impl DailyStats {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatProgress {
+    /// Follows from `total_xp`, like `current_xp`. Older versions read both.
     pub level: u32,
     pub current_xp: u64,
     pub total_xp: u64,
@@ -399,4 +432,5 @@ impl Default for ProfileState {
 pub struct EngineSnapshot {
     pub today: DailyStats,
     pub settings: UserSettings,
+    pub cat_progress: BTreeMap<String, CatProgress>,
 }

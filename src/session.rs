@@ -598,11 +598,7 @@ impl Session {
 
         let day_changed = self.start_new_day();
         self.watch_fullscreen(pets, dragging);
-        if self.count_second() {
-            if let Some(lead) = self.visible_lead(pets) {
-                self.meow(&pets[lead].state().id);
-            }
-        }
+        self.count_second();
         // While no cat is visible the reminder waits, and comes when one is back.
         let lead = self
             .visible_lead(pets)
@@ -666,13 +662,12 @@ impl Session {
         }
     }
 
-    /// Returns whether the first cat reached a new level.
-    fn count_second(&mut self) -> bool {
+    fn count_second(&mut self) {
         if self.breaks.slept(SystemTime::now()) {
             self.engine.take_break();
         }
         let app = platform::sample_foreground_app(self.settings().smart_focus_consent);
-        self.engine.tick(self.input.drain_delta(), app.as_ref())
+        self.engine.tick(self.input.drain_delta(), app.as_ref());
     }
 
     fn save_and_report(&mut self) -> SaveHealth {

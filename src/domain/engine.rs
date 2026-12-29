@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::{
     focus::{FocusTracker, DEEP_WORK_SECS, DISTRACTION_NUDGE_SECS},
     profile::normalize,
-    progression::{apply_tick_xp, XpAccumulator},
+    progression::{xp_for_care, xp_for_second},
     types::{
         AppUse, CatMoments, CatMood, DailyStats, EngineSnapshot, InputDelta, ProfileState,
         UserSettings, WorkCategory,
@@ -18,7 +18,6 @@ pub struct CompanionEngine {
     profile: ProfileState,
     today: DailyStats,
     focus: FocusTracker,
-    xp: XpAccumulator,
     mood: CatMood,
     streak_seconds: u32,
     celebrating_secs: u8,
@@ -31,7 +30,6 @@ impl CompanionEngine {
             profile,
             today,
             focus: FocusTracker::default(),
-            xp: XpAccumulator::default(),
             mood: CatMood::ChillVibing,
             streak_seconds: 0,
             celebrating_secs: 0,
@@ -79,10 +77,12 @@ impl CompanionEngine {
         EngineSnapshot {
             today: self.today.clone(),
             settings: self.profile.settings.clone(),
+            cat_progress: self.profile.cat_progress.clone(),
         }
     }
 
     pub fn record_moments(&mut self, cat: &str, moments: CatMoments) {
+        let care_before = self.care_xp(cat);
         let today = &mut self.today;
         for (count, all, by_cat) in [
             (moments.pets, &mut today.pets, &mut today.cat_pets),
@@ -91,10 +91,19 @@ impl CompanionEngine {
         ] {
             if count > 0 {
                 *all = all.saturating_add(count.into());
-                let mine = by_cat.entry(cat.to_string()).or_default();
-                *mine = mine.saturating_add(count.into());
+                add_for_cat(by_cat, cat, count.into());
             }
         }
+        let xp = self.care_xp(cat) - care_before;
+        if xp > 0 {
+            self.gain_xp(&[cat.to_string()], xp);
+        }
+    }
+
+    /// The experience that a cat got today for pets and treats. Naps give none.
+    fn care_xp(&self, cat: &str) -> u64 {
+        let of = |by_cat: &BTreeMap<String, u64>| by_cat.get(cat).copied().unwrap_or(0);
+        xp_for_care(of(&self.today.cat_pets), of(&self.today.cat_treats))
     }
 
     /// The user was away, for example because the computer slept.
@@ -104,8 +113,7 @@ impl CompanionEngine {
     }
 
     /// Counts one second. `app` is `None` while the user does not share which app they use.
-    /// Returns whether the first cat, which gets all the experience, reached a new level.
-    pub fn tick(&mut self, input: InputDelta, app: Option<&AppUse>) -> bool {
+    pub fn tick(&mut self, input: InputDelta, app: Option<&AppUse>) {
         self.celebrating_secs = self.celebrating_secs.saturating_sub(1);
         let category = app.map(|app| app.category);
         let focus = self.focus.tick(input.has_any_activity(), category);
@@ -125,6 +133,15 @@ impl CompanionEngine {
                 count_app_second(&mut today.app_seconds, name);
             }
         }
+        for cat in &self.profile.settings.active_cats {
+            for (count, by_cat) in [
+                (input.keys, &mut today.cat_keys),
+                (input.clicks, &mut today.cat_clicks),
+                (focus.is_working.into(), &mut today.cat_seconds),
+            ] {
+                add_for_cat(by_cat, cat, count.into());
+            }
+        }
         let seconds = &mut today.category_seconds;
         match focus.category {
             WorkCategory::VibeCode => count_second(&mut seconds.vibe_code),
@@ -134,10 +151,9 @@ impl CompanionEngine {
             WorkCategory::Idle => {}
         }
 
-        let leveled_up = self.gain_xp(&input, focus.is_working, focus.multiplier);
-        if leveled_up {
-            self.celebrating_secs = CELEBRATION_SECS;
-        }
+        // All cats on the desk get the same.
+        let cats = self.profile.settings.active_cats.clone();
+        self.gain_xp(&cats, xp_for_second(&input, focus.is_present));
         self.mood = if focus.category == WorkCategory::Idle {
             CatMood::SleepyIdle
         } else if focus.distraction_seconds >= DISTRACTION_NUDGE_SECS {
@@ -153,32 +169,36 @@ impl CompanionEngine {
         } else {
             CatMood::ChillVibing
         };
-        leveled_up
     }
 
-    /// Returns whether the first cat reached a new level.
-    fn gain_xp(&mut self, input: &InputDelta, is_working: bool, multiplier: f32) -> bool {
+    /// Gives each of these cats the experience, and celebrates when one reaches a new level.
+    fn gain_xp(&mut self, cats: &[String], xp: u64) {
         let profile = &mut self.profile;
-        let lead = profile.settings.active_cats[0].clone();
-        let cat = profile.cat_progress.entry(lead).or_default();
-        let gain = apply_tick_xp(
-            cat.level,
-            cat.current_xp,
-            input,
-            is_working,
-            multiplier,
-            &mut self.xp,
-        );
-        cat.level = gain.new_level;
-        cat.current_xp = gain.new_current_xp;
-        cat.total_xp = cat.total_xp.saturating_add(gain.gained_xp);
+        for id in cats {
+            if let Some(cat) = profile.cat_progress.get_mut(id) {
+                if cat.gain(xp) {
+                    self.celebrating_secs = CELEBRATION_SECS;
+                }
+            }
+        }
 
         // Version 0.2 still reads these.
-        profile.level = cat.level;
-        profile.current_xp = cat.current_xp;
-        profile.total_lifetime_xp = profile.total_lifetime_xp.saturating_add(gain.gained_xp);
-        profile.prestige_stars = profile.prestige_stars.saturating_add(gain.prestige_gained);
-        !gain.levels_gained.is_empty()
+        if let Some(lead) = profile.cat_progress.get(&profile.settings.active_cats[0]) {
+            profile.level = lead.level;
+            profile.current_xp = lead.current_xp;
+        }
+        profile.total_lifetime_xp = profile.total_lifetime_xp.saturating_add(xp);
+    }
+}
+
+fn add_for_cat(by_cat: &mut BTreeMap<String, u64>, cat: &str, count: u64) {
+    // Looks first, because an entry would need a new string every second.
+    match by_cat.get_mut(cat) {
+        Some(sum) => *sum = sum.saturating_add(count),
+        None if count > 0 => {
+            by_cat.insert(cat.to_string(), count);
+        }
+        None => {}
     }
 }
 
@@ -252,26 +272,48 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_cat_levels_up() {
+    fn cats_on_the_desk_count_the_work_and_level_up() {
         let mut engine = engine();
         let mut settings = engine.settings().clone();
-        settings.active_cats = vec!["popcat".into(), "bongo_classic".into()];
+        settings.active_cats = vec!["popcat".into(), "tuxedo".into()];
         engine.set_settings(settings.clone());
-        let level_ups = (0..9).filter(|_| engine.tick(keys(18), None)).count();
-        assert_eq!(level_ups, 1);
+        for _ in 0..20 {
+            engine.tick(keys(9), None);
+        }
         assert_eq!(engine.mood(), CatMood::Celebrating);
-        assert_eq!(engine.profile().cat_progress["popcat"].level, 2);
-        assert_eq!(engine.profile().cat_progress["bongo_classic"].level, 1);
-        assert_eq!(engine.profile().level, 2);
-
-        // Putting a cat with a higher level first is no level up.
-        settings.active_cats = vec!["bongo_classic".into()];
-        engine.set_settings(settings.clone());
-        engine.tick(InputDelta::default(), None);
         settings.active_cats = vec!["popcat".into()];
         engine.set_settings(settings);
-        assert!(!engine.tick(InputDelta::default(), None));
+        engine.tick(keys(5), None);
+
+        let today = engine.today();
+        assert_eq!((today.keys, today.active_seconds), (185, 21));
+        let of = |cat: &str| (today.cat_keys[cat], today.cat_seconds[cat]);
+        assert_eq!((of("popcat"), of("tuxedo")), ((185, 21), (180, 20)));
+        assert!(today.cat_clicks.is_empty());
+
+        let progress = &engine.profile().cat_progress;
+        let xp = |cat: &str| (progress[cat].level, progress[cat].total_xp);
+        assert_eq!((xp("popcat"), xp("tuxedo")), ((2, 206), (2, 200)));
+        assert_eq!(xp("bongo_classic"), (1, 0));
         assert_eq!(engine.profile().level, 2);
+    }
+
+    #[test]
+    fn app_tracking_makes_no_difference_for_the_level() {
+        let kinds = [
+            None,
+            Some(WorkCategory::VibeCode),
+            Some(WorkCategory::Distraction),
+        ];
+        let totals = kinds.map(|kind| {
+            let (mut engine, app) = (engine(), kind.map(app));
+            engine.tick(keys(1), app.as_ref());
+            for _ in 0..1_000 {
+                engine.tick(InputDelta::default(), app.as_ref());
+            }
+            engine.profile().total_lifetime_xp
+        });
+        assert!(totals[0] > 10 && totals.iter().all(|xp| *xp == totals[0]));
     }
 
     #[test]
@@ -281,11 +323,11 @@ mod tests {
             engine.tick(keys(10), None);
         }
         assert_eq!(engine.today().keys, 100);
-        let xp = engine.profile().current_xp;
+        let xp = engine.profile().total_lifetime_xp;
         engine.set_today(DailyStats::new("2026-12-28"));
         engine.tick(keys(5), None);
         assert_eq!(engine.today().keys, 5);
-        assert!(engine.profile().current_xp > xp);
+        assert!(engine.profile().total_lifetime_xp > xp);
         assert_eq!(engine.streak_seconds(), 11);
 
         engine.take_break();
@@ -307,5 +349,26 @@ mod tests {
         assert_eq!((today.pets, today.naps, today.treats), (4, 0, 2));
         assert_eq!(today.cat_pets["popcat"], 2);
         assert!(today.cat_naps.is_empty());
+    }
+
+    #[test]
+    fn only_the_cat_that_gets_care_gains_from_it() {
+        let mut engine = engine();
+        let care = |pets, naps, treats| CatMoments { pets, naps, treats };
+        engine.record_moments("popcat", care(4, 0, 2));
+        engine.record_moments("popcat", care(0, 5, 0));
+        let xp = |engine: &CompanionEngine, cat| engine.profile().cat_progress[cat].total_xp;
+        assert_eq!((xp(&engine, "popcat"), xp(&engine, "tuxedo")), (240, 0));
+        engine.tick(InputDelta::default(), None);
+        assert_eq!(engine.celebrating_secs, CELEBRATION_SECS - 1);
+
+        // There is a limit, which starts again on the next day.
+        for _ in 0..100 {
+            engine.record_moments("popcat", care(1, 0, 1));
+        }
+        assert_eq!(xp(&engine, "popcat"), 1_800);
+        engine.set_today(DailyStats::new("2026-12-28"));
+        engine.record_moments("popcat", care(1, 0, 0));
+        assert_eq!(xp(&engine, "popcat"), 1_830);
     }
 }
