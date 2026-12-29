@@ -13,17 +13,18 @@ use windows_sys::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::{
     GetRawInputBuffer,
-    KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL},
+    KeyboardAndMouse::{GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_LBUTTON, VK_PACKET, VK_RBUTTON},
     RegisterRawInputDevices, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK,
     RIM_TYPEMOUSE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     GetSystemMetrics, MsgWaitForMultipleObjectsEx, PeekMessageW, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HWND_MESSAGE, KBDLLHOOKSTRUCT, MSG,
-    PM_NOREMOVE, PM_REMOVE, QS_POSTMESSAGE, QS_RAWINPUT, QS_SENDMESSAGE, RI_MOUSE_HWHEEL,
-    RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_WHEEL, SM_SWAPBUTTON,
-    WH_KEYBOARD_LL, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HWND_MESSAGE, KBDLLHOOKSTRUCT,
+    LLKHF_INJECTED, MSG, PM_NOREMOVE, PM_REMOVE, QS_POSTMESSAGE, QS_RAWINPUT, QS_SENDMESSAGE,
+    RI_MOUSE_HWHEEL, RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_WHEEL,
+    SM_SWAPBUTTON, WH_KEYBOARD_LL, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
 
 use super::input::{KeyTracker, Paw, SharedInput};
@@ -96,6 +97,7 @@ static HOOK_SHARED: OnceLock<Arc<HookShared>> = OnceLock::new();
 
 thread_local! {
     static KEYS: RefCell<KeyTracker> = const { RefCell::new(KeyTracker::new()) };
+    static SEEN: RefCell<SeenKeys> = const { RefCell::new(SeenKeys([false; 256])) };
 }
 
 /// The paw nearest to a key, or `None` for keys in the middle.
@@ -127,21 +129,52 @@ fn paw_for_key(virtual_key: u32) -> Option<Paw> {
     }
 }
 
+/// Whether an input method such as UniKey sent this key to put a letter with accents in place of
+/// the typed ones. Other keys from programs count, because remote desktops send them too. Text
+/// that a remote keyboard sends as whole letters looks the same as this, and is not counted.
+fn is_correction(key: &KBDLLHOOKSTRUCT) -> bool {
+    key.flags & LLKHF_INJECTED != 0 && [VK_BACK, VK_PACKET].map(u32::from).contains(&key.vkCode)
+}
+
+/// The keys whose press reached this app.
+struct SeenKeys([bool; 256]);
+
+impl SeenKeys {
+    /// Returns true when a key goes up that never came down. An input method that gets the keys
+    /// first keeps the press of an accent key to itself, but the user did type it.
+    fn missed_press(&mut self, key: &KBDLLHOOKSTRUCT, is_down: bool) -> bool {
+        // Programs may lift a key that the user still holds, so only the real release counts.
+        if !is_down && key.flags & LLKHF_INJECTED != 0 {
+            return false;
+        }
+        let seen = std::mem::replace(&mut self.0[(key.vkCode & 0xFF) as usize], is_down);
+        !is_down && !seen
+    }
+}
+
 unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 && lparam != 0 {
-        if let Some(shared) = HOOK_SHARED.get() {
-            // SAFETY: Windows passes a valid key event when the code is not negative.
-            let key = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) }.vkCode;
+        // SAFETY: Windows passes a valid key event when the code is not negative.
+        let event = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
+        if let Some(shared) = HOOK_SHARED.get().filter(|_| !is_correction(event)) {
+            let key = event.vkCode;
             let now = shared.input.now_ms();
+            let press = || {
+                let press = |keys: &mut KeyTracker| keys.press(key, paw_for_key(key), now);
+                if let Some(tap) = KEYS.with_borrow_mut(press) {
+                    shared.input.key_pressed(tap);
+                    shared.notify_ui();
+                }
+            };
             match wparam as u32 {
                 WM_KEYDOWN | WM_SYSKEYDOWN => {
-                    let press = |keys: &mut KeyTracker| keys.press(key, paw_for_key(key), now);
-                    if let Some(tap) = KEYS.with_borrow_mut(press) {
-                        shared.input.key_pressed(tap);
-                        shared.notify_ui();
-                    }
+                    SEEN.with_borrow_mut(|seen| seen.missed_press(event, true));
+                    press();
                 }
                 WM_KEYUP | WM_SYSKEYUP => {
+                    if SEEN.with_borrow_mut(|seen| seen.missed_press(event, false)) {
+                        press();
+                    }
                     if let Some(lift) = KEYS.with_borrow_mut(|keys| keys.release(key, now)) {
                         shared.input.key_released(lift);
                         shared.notify_ui();
@@ -304,6 +337,16 @@ impl Win32InputHook {
         }
     }
 
+    pub fn left_button_held(&self) -> bool {
+        // Windows names the physical buttons here, so apply the left-handed setting.
+        // SAFETY: no preconditions.
+        unsafe {
+            let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+            let button = if swapped { VK_RBUTTON } else { VK_LBUTTON };
+            GetAsyncKeyState(i32::from(button)) < 0
+        }
+    }
+
     pub fn ctrl_held(&self) -> bool {
         // SAFETY: no preconditions.
         unsafe { GetAsyncKeyState(VK_CONTROL as i32) < 0 }
@@ -354,5 +397,37 @@ mod tests {
         assert_eq!([a, w].map(paw_for_key), [Some(Paw::Left); 2]);
         assert_eq!([enter, l].map(paw_for_key), [Some(Paw::Right); 2]);
         assert_eq!(paw_for_key(space), None);
+    }
+
+    fn key(code: u32, flags: u32) -> KBDLLHOOKSTRUCT {
+        KBDLLHOOKSTRUCT {
+            vkCode: code,
+            scanCode: 0,
+            flags,
+            time: 0,
+            dwExtraInfo: 0,
+        }
+    }
+
+    #[test]
+    fn a_press_that_an_input_method_kept_is_noticed_at_the_release() {
+        let (mut seen, s) = (SeenKeys([false; 256]), 0x53);
+        assert!(!seen.missed_press(&key(s, 0), true));
+        assert!(!seen.missed_press(&key(s, 0), true), "a repeat");
+        assert!(!seen.missed_press(&key(s, 0), false));
+        assert!(seen.missed_press(&key(s, 0), false));
+        // A program lifts the key while the user holds it.
+        assert!(!seen.missed_press(&key(s, 0), true));
+        assert!(!seen.missed_press(&key(s, LLKHF_INJECTED), false));
+        assert!(!seen.missed_press(&key(s, 0), false));
+    }
+
+    #[test]
+    fn keys_from_an_input_method_do_not_count() {
+        let (a, back, packet) = (0x41, u32::from(VK_BACK), u32::from(VK_PACKET));
+        assert!(is_correction(&key(back, LLKHF_INJECTED)));
+        assert!(is_correction(&key(packet, LLKHF_INJECTED)));
+        assert!(!is_correction(&key(back, 0)));
+        assert!(!is_correction(&key(a, LLKHF_INJECTED)));
     }
 }

@@ -186,6 +186,10 @@ pub fn set_auto_start(enabled: bool) -> io::Result<()> {
 "#,
         exe.display()
     );
+    // macOS may tell the user about every change here.
+    if std::fs::read_to_string(&agent).is_ok_and(|old| old == text) {
+        return Ok(());
+    }
     std::fs::write(agent, text)
 }
 

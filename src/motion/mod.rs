@@ -21,6 +21,7 @@ use crate::{
         catalog::{find_cat, hat_motion, HatMotion, Personality},
         types::{CatMoments, CatMood},
     },
+    platform::{layout::eye_offset, Rect},
 };
 
 /// How far a goofy cat's tongue sticks out.
@@ -70,6 +71,8 @@ pub struct View {
     pub buddy: i8,
     /// The eyes follow the cursor.
     pub follow: bool,
+    /// Where the cat is on the screen, in the same units as the cursor.
+    pub place: Rect,
     pub mood: CatMood,
     /// The user is deep in work, so quirks come less often.
     pub focused: bool,
@@ -161,6 +164,13 @@ impl Motion {
             animating: false,
             ambient: false,
         }
+    }
+
+    /// Goes on with the nap of the cat that this one replaces, so it is not counted twice.
+    pub fn resume_nap(&mut self, controls: &Controls, now: u64) {
+        let idle = now.saturating_sub(controls.activity);
+        self.asleep = idle >= self.profile.sleep_after_ms;
+        self.pose.asleep = self.asleep;
     }
 
     pub fn set_hat(&mut self, hat: Option<&str>) {
@@ -311,7 +321,9 @@ impl Motion {
     /// The pose that the cat moves towards, without the fish and the effects.
     fn goal(&self, controls: &Controls, now: u64, view: View, doing: &Doing) -> Pose {
         let click = controls.clicking(now);
-        let mouth = doing.offered_fish || controls.clicked_within(now, self.profile.mouth_hold_ms);
+        // The user may still hold the button after the fish is gone, but the cat chews.
+        let clicked = controls.clicked_within(now, self.profile.mouth_hold_ms) && !doing.eating;
+        let mouth = doing.offered_fish || clicked;
         let yawn = self.habits.yawning(now);
         let blep = self.personality == Personality::Goofy
             && !controls.fast
@@ -324,7 +336,7 @@ impl Motion {
         } else {
             (0., 0.)
         };
-        let (look, look_y) = self.gaze((mouse_x, mouse_y), controls.fast, now, view);
+        let (look, look_y) = self.gaze(controls, now, view);
         let (lift, stretch, compress) = self.posture(doing);
         let (hat_y, hat_rot, hat_scale) = self.hat_pose(doing);
         let (taps, holds) = controls.paws(now);
@@ -406,8 +418,8 @@ impl Motion {
     }
 
     /// Where the eyes look.
-    fn gaze(&self, mouse: (f32, f32), typing_fast: bool, now: u64, view: View) -> (f32, f32) {
-        if typing_fast || view.mood == CatMood::DeepFlow {
+    fn gaze(&self, controls: &Controls, now: u64, view: View) -> (f32, f32) {
+        if controls.fast || view.mood == CatMood::DeepFlow {
             return (0., 0.);
         }
         if view.mood == CatMood::JudgingDistraction {
@@ -416,10 +428,8 @@ impl Motion {
         let (x, y) = if now < self.greet_until && view.buddy != 0 {
             (f32::from(view.buddy) * 1.5, 0.)
         } else if view.follow {
-            (
-                (mouse.0 * 0.48).clamp(-3., 3.),
-                (mouse.1 * 0.52).clamp(-1.6, 1.6),
-            )
+            let (x, y) = eye_offset(controls.cursor, view.place);
+            (f32::from(x) * 0.6, f32::from(y) * 0.4)
         } else {
             (0., 0.)
         };

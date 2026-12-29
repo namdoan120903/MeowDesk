@@ -19,6 +19,7 @@ pub struct Controls {
     /// The right paw rests on the mouse instead of the keyboard.
     pub(super) on_mouse: bool,
     click_end: Option<u64>,
+    button_down: bool,
     /// When the paw began to stroke the wheel, and when it stops.
     scroll_start: u64,
     scroll_end: u64,
@@ -74,6 +75,17 @@ impl Controls {
         self.activity = now;
     }
 
+    /// Call this in every frame with the state of the main mouse button. A click lasts until the
+    /// button goes up, and a quick one still gets its usual length.
+    pub fn hold_button(&mut self, down: bool, now: u64) {
+        self.button_down = down;
+        if down {
+            self.use_mouse(now);
+            self.click_end = self.click_end.max(Some(now));
+            self.activity = now;
+        }
+    }
+
     fn use_mouse(&mut self, now: u64) {
         self.mouse_at = Some(now);
         self.on_mouse = true;
@@ -124,7 +136,7 @@ impl Controls {
 
     /// Whether the mouse button is down or went up less than `extra` ago.
     pub(super) fn clicked_within(&self, now: u64, extra: u64) -> bool {
-        self.click_end.is_some_and(|end| now < end + extra)
+        self.button_down || self.click_end.is_some_and(|end| now < end + extra)
     }
 
     /// The paws that are down, and those that hold a key long enough to light it.

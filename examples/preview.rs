@@ -454,6 +454,12 @@ fn render_demo(bold: &Font, regular: &Font) {
                     drag: false,
                     buddy: 0,
                     follow: true,
+                    place: Area::new(
+                        *x as i32,
+                        CAT_Y as i32,
+                        (*x + ART_W) as i32,
+                        (CAT_Y + ART_H) as i32,
+                    ),
                     mood: CatMood::ChillVibing,
                     focused: false,
                 },
@@ -582,6 +588,7 @@ fn render_quirks(bold: &Font, regular: &Font) {
                 drag: false,
                 buddy: 0,
                 follow: true,
+                place: Area::new(0, 0, ART_W as i32, ART_H as i32),
                 mood: CatMood::BongoTyping,
                 focused: false,
             };
@@ -674,6 +681,7 @@ fn render_moments() {
                 drag: false,
                 buddy: 0,
                 follow: true,
+                place: Area::new(0, 0, ART_W as i32, ART_H as i32),
                 mood: CatMood::BongoTyping,
                 focused: false,
             };

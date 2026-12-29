@@ -51,7 +51,8 @@ pub fn nudge_origin(cat: Rect, area: Rect, width: i32, height: i32) -> (i32, i32
     )
 }
 
-/// How far the eyes of a cat move to look at the cursor.
+/// The direction from a cat to the cursor, up to 5 sideways and 4 up or down. It gets smaller
+/// when the cursor is right at the cat.
 pub fn eye_offset(cursor: (i32, i32), cat: Rect) -> (i8, i8) {
     let dx = (cursor.0 - (cat.left + cat.right) / 2) as f64;
     let dy = (cursor.1 - (cat.top + cat.bottom) / 2) as f64;

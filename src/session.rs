@@ -126,6 +126,10 @@ pub struct Session {
     taps: mpsc::Receiver<TapKind>,
     started: Instant,
     controls: Controls,
+    /// The main mouse button is down.
+    holding: bool,
+    /// The cat ate the fish that the button held, so nothing is held any more.
+    hold_is_over: bool,
     pointer_moved: bool,
     last_right_click: u32,
     last_sound_ms: u64,
@@ -152,6 +156,34 @@ fn lead<P: PetWindow>(pets: &[P]) -> usize {
     pets.iter().position(|p| !p.state().away).unwrap_or(0)
 }
 
+/// The app may have been moved or replaced by a newer copy since the switch was turned on, so
+/// let the system start this one from now on.
+fn refresh_auto_start() {
+    // Test builds must not take the place of the real app.
+    if cfg!(debug_assertions) {
+        return;
+    }
+    // macOS runs a downloaded app from a temporary folder until the user moves it.
+    let is_temporary = std::env::current_exe().is_ok_and(|exe| {
+        exe.components()
+            .any(|c| c.as_os_str() == "AppTranslocation")
+    });
+    if !is_temporary {
+        // The app works without this, and tries again at the next start.
+        let _ = platform::set_auto_start(true);
+    }
+}
+
+/// When the once-a-second update counts as done. Being a little late must not add up, or
+/// the counted time falls behind the clock. A long gap, such as sleep, is not made up for.
+fn tick_time(last: u64, now: u64) -> u64 {
+    if now < last + 2000 {
+        last + 1000
+    } else {
+        now
+    }
+}
+
 fn is_present<P: PetWindow>(pets: &[P], id: &str) -> bool {
     pets.iter().any(|p| p.state().id == id && !p.state().away)
 }
@@ -173,6 +205,9 @@ impl Session {
         let profile = store.load_or_default_profile()?;
         let engine = CompanionEngine::new(profile, store.load_or_default_today(&today())?);
         let positions = store.load_positions()?;
+        if engine.settings().auto_start {
+            refresh_auto_start();
+        }
 
         let (tap_sender, taps) = mpsc::sync_channel(128);
         let input = PlatformInputHook::start(tap_sender);
@@ -190,6 +225,8 @@ impl Session {
             taps,
             started: Instant::now(),
             controls,
+            holding: false,
+            hold_is_over: false,
             pointer_moved: false,
             last_right_click: 0,
             last_sound_ms: 0,
@@ -305,8 +342,11 @@ impl Session {
         let hat = self.settings().outfit(&id).hat;
         // Different seeds keep the cats from blinking in step.
         let seed = chrono::Local::now().timestamp_micros() as u64 + index as u64;
+        let now = self.now_ms();
+        let mut motion = Motion::new(&id, hat.as_deref(), seed, now);
+        motion.resume_nap(&self.controls, now);
         PetState {
-            motion: Motion::new(&id, hat.as_deref(), seed, self.now_ms()),
+            motion,
             id,
             away: self.is_covered(rect),
             faded: false,
@@ -347,6 +387,7 @@ impl Session {
     pub fn move_fish<P: PetWindow>(&mut self, pet: &mut P, (nx, ny): (f32, f32)) -> bool {
         let eaten = pet.state_mut().motion.move_fish(nx, ny, self.now_ms());
         if eaten {
+            self.hold_is_over = true;
             self.meow(&pet.state().id);
         }
         eaten
@@ -519,8 +560,8 @@ impl Session {
         let Some(panel) = panel.filter(|panel| panel.is_visible()) else {
             return;
         };
-        // Cats that ignore clicks cannot close the panel, so close it for the user.
-        if self.settings().ghost_lock {
+        // Close the panel to show that the cats ignore clicks from now on.
+        if self.settings().ghost_lock && !before.ghost_lock {
             panel.hide();
         } else {
             panel.ui_mut().mark_dirty();
@@ -559,6 +600,10 @@ impl Session {
             }
             self.controls.event(tap, now);
         }
+        self.holding = self.input.left_button_held();
+        self.hold_is_over &= self.holding;
+        let down = self.holding && !self.hold_is_over;
+        self.controls.hold_button(down, now);
         self.controls.settle(now);
     }
 
@@ -593,8 +638,9 @@ impl Session {
         if now < self.last_tick_ms + 1000 {
             return None;
         }
-        let minute_passed = now / 60_000 != self.last_tick_ms / 60_000;
-        self.last_tick_ms = now;
+        let last = self.last_tick_ms;
+        self.last_tick_ms = tick_time(last, now);
+        let minute_passed = self.last_tick_ms / 60_000 != last / 60_000;
 
         let day_changed = self.start_new_day();
         self.watch_fullscreen(pets, dragging);
@@ -726,6 +772,7 @@ impl Session {
                 drag: held.cat == Some(i),
                 buddy: self.buddies[i].1,
                 follow: settings.follow_cursor,
+                place: rect,
                 mood: self.engine.mood(),
                 focused: self.engine.is_deep_work(),
             };
@@ -756,7 +803,7 @@ impl Session {
             Activity::Ambient
         } else if paused {
             Activity::Resting(250)
-        } else if now.saturating_sub(self.controls.activity) < 750 {
+        } else if !self.holding && now.saturating_sub(self.controls.activity) < 750 {
             Activity::Resting(16)
         } else {
             Activity::Resting(60)
@@ -816,6 +863,20 @@ mod tests {
             })
         };
         away.iter().map(pet).collect()
+    }
+
+    #[test]
+    fn late_updates_do_not_lose_time() {
+        let (mut last, mut counted) = (0, 0);
+        for now in (0..=600_000).step_by(60) {
+            if now >= last + 1000 {
+                last = tick_time(last, now);
+                counted += 1;
+            }
+        }
+        assert_eq!(counted, 600);
+        // The computer slept, so the time in between is gone.
+        assert_eq!(tick_time(5_000, 3_600_000), 3_600_000);
     }
 
     #[test]

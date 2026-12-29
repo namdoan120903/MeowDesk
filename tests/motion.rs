@@ -12,6 +12,7 @@ fn view() -> View {
         drag: false,
         buddy: 0,
         follow: false,
+        place: Rect::new(0, 0, 148, 84),
         mood: CatMood::ChillVibing,
         focused: false,
     }
@@ -96,6 +97,64 @@ fn keys_and_scroll_never_trigger_click_or_change_tongue() {
         }
     }
 }
+#[test]
+fn the_tongue_stays_out_while_the_button_is_held() {
+    let (mut m, mut c) = awake_cat("tuxedo");
+    let dragged = View {
+        drag: true,
+        ..view()
+    };
+    c.event(TapKind::MouseClick, LATE);
+    let let_go = LATE + 90_000;
+    for now in (LATE..let_go).step_by(16) {
+        c.hold_button(true, now);
+        // The frame is drawn a little after the input was read.
+        let pose = m.step(&c, now + 5, 0.016, dragged);
+        assert!(!pose.asleep && pose.click, "{now}");
+        assert!(now < LATE + 300 || pose.mouth > 0.9, "{now}");
+    }
+    c.hold_button(false, let_go);
+    let after = run(
+        &mut m,
+        &mut c,
+        (let_go, let_go + 1_500),
+        0.016,
+        |_, _, _| {},
+    );
+    assert_eq!(after.last().unwrap().mouth, 0.);
+}
+
+#[test]
+fn the_eyes_turn_from_the_cat_to_the_cursor() {
+    // The cat stands at the bottom right, and the cursor is on its left.
+    let screen = Rect::new(0, 0, 1920, 1032);
+    let look_at = |cursor| {
+        let mut c = Controls::default();
+        let mut m = Motion::new("bongo_classic", None, 1, 0);
+        c.pointer(cursor, screen, 0);
+        let view = View {
+            follow: true,
+            place: Rect::new(1760, 948, 1908, 1032),
+            ..view()
+        };
+        let pose = (0..60).map(|i| m.step(&c, i * 16, 0.016, view)).last();
+        pose.map(|p| (p.look, p.look_y)).unwrap()
+    };
+    let (x, y) = look_at((1300, 980));
+    assert!(x < -2.5 && y.abs() < 0.5, "{x} {y}");
+    let (x, y) = look_at((1834, 100));
+    assert!(x.abs() < 0.5 && y < -1.4, "{x} {y}");
+}
+
+#[test]
+fn a_nap_goes_on_when_the_window_is_made_again() {
+    let c = Controls::default();
+    let mut m = Motion::new("bongo_classic", None, 1, 600_000);
+    m.resume_nap(&c, 600_000);
+    assert!(m.step(&c, 600_016, 0.016, view()).asleep);
+    assert_eq!(m.take_moments(), CatMoments::default());
+}
+
 #[test]
 fn right_paw_stays_on_mouse_and_highlight_requires_hold() {
     let mut c = Controls::default();

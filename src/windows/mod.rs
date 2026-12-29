@@ -23,11 +23,15 @@ use resvg::tiny_skia::Pixmap;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     UI::{
+        Controls::WM_MOUSELEAVE,
         HiDpi::{
             GetDpiForSystem, SetProcessDpiAwarenessContext,
             DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
         },
-        Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture, VK_ESCAPE},
+        Input::KeyboardAndMouse::{
+            GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+            VK_ESCAPE,
+        },
         WindowsAndMessaging::{
             DefWindowProcW, DispatchMessageW, MessageBoxW, MsgWaitForMultipleObjectsEx,
             PeekMessageW, PostMessageW, PostQuitMessage, RegisterWindowMessageW,
@@ -557,8 +561,14 @@ impl App {
                 }
             }
             WM_MOUSEMOVE => {
+                notify_when_mouse_leaves(msg.hwnd);
                 let (x, y) = panel.local(msg.lParam);
                 if panel.ui.on_pointer_move(x, y) {
+                    panel.repaint(engine);
+                }
+            }
+            WM_MOUSELEAVE => {
+                if panel.ui.on_pointer_leave() {
                     panel.repaint(engine);
                 }
             }
@@ -752,6 +762,18 @@ impl App {
         // SAFETY: there are no handles to wait for, so the pointer may be null.
         unsafe { MsgWaitForMultipleObjectsEx(0, null(), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
     }
+}
+
+/// Asks for one `WM_MOUSELEAVE`. Asking again before it came changes nothing.
+fn notify_when_mouse_leaves(window: HWND) {
+    let mut request = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: window,
+        dwHoverTime: 0,
+    };
+    // SAFETY: `request` is a live local with its size filled in.
+    unsafe { TrackMouseEvent(&mut request) };
 }
 
 fn release_mouse() {
