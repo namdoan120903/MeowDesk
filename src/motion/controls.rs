@@ -88,6 +88,11 @@ impl Controls {
         }
     }
 
+    /// Whether a burst of typing is going on.
+    pub(super) fn typing(&self) -> bool {
+        !self.recent.is_empty()
+    }
+
     pub(super) fn clicking(&self, now: u64) -> bool {
         self.clicked_within(now, 0)
     }

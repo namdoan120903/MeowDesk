@@ -44,6 +44,8 @@ pub struct Pose {
     pub tail: f32,
     pub tail_scale: f32,
     pub lift: f32,
+    /// How far the whole body leans to the right.
+    pub tilt: f32,
     pub look: f32,
     pub look_y: f32,
     pub rot: [f32; 2],
@@ -76,7 +78,7 @@ pub struct Pose {
 struct Parts {
     exact: (Face, u8, [bool; 5]),
     lengths: [f32; 15],
-    angles: [f32; 7],
+    angles: [f32; 8],
     scales: [f32; 7],
     amounts: [f32; 5],
 }
@@ -111,6 +113,7 @@ impl Pose {
             tail,
             tail_scale,
             lift,
+            tilt,
             look,
             look_y,
             rot,
@@ -142,7 +145,9 @@ impl Pose {
                 travel, travel_y, dx, dy, lift, look, look_y, paw_y[0], paw_y[1], key_y[0],
                 key_y[1], purr, hat_y, fish_x, fish_y,
             ],
-            angles: [ears[0], ears[1], tail, rot[0], rot[1], hat_rot, fish_rot],
+            angles: [
+                ears[0], ears[1], tail, tilt, rot[0], rot[1], hat_rot, fish_rot,
+            ],
             scales: [
                 tail_scale, squish[0], squish[1], stretch, compress, hat_scale, fish_scale,
             ],

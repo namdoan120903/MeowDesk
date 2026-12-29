@@ -5,6 +5,7 @@ mod controls;
 mod fish;
 mod habits;
 mod petting;
+mod quirks;
 
 use std::{collections::HashMap, sync::LazyLock};
 
@@ -12,6 +13,7 @@ pub use controls::Controls;
 use fish::Fish;
 use habits::{Allowed, Habits};
 use petting::Petting;
+use quirks::Quirks;
 
 use crate::{
     art::{Face, Pose},
@@ -99,6 +101,7 @@ pub struct Motion {
     pose: Pose,
     habits: Habits,
     petting: Petting,
+    quirks: Quirks,
     fish: Fish,
     asleep: bool,
     wake_end: u64,
@@ -118,12 +121,14 @@ pub struct Motion {
 
 impl Motion {
     pub fn new(cat: &str, hat: Option<&str>, seed: u64, now: u64) -> Self {
-        let personality = find_cat(cat).map_or_else(Personality::default, |c| c.personality);
+        let known = find_cat(cat);
+        let personality = known.map_or_else(Personality::default, |c| c.personality);
         let profile = &PROFILES[&personality];
         let mut rng = Rng(seed);
         let habits = Habits::new(profile, now, &mut rng);
         let mut fish = Fish::default();
         fish.schedule_surprise(now, &mut rng);
+        let quirks = Quirks::new(known.and_then(|c| c.quirk), now, &mut rng);
         Self {
             personality,
             profile,
@@ -139,6 +144,7 @@ impl Motion {
             },
             habits,
             petting: Petting::default(),
+            quirks,
             fish,
             asleep: false,
             wake_end: 0,
@@ -216,8 +222,11 @@ impl Motion {
         self.habits.step(self.profile, now, allowed, &mut self.rng);
 
         let reduced = dt.is_infinite();
+        self.quirks
+            .step(controls, now, view, &doing, reduced, &mut self.rng);
         let dt = if reduced { 1. } else { dt.clamp(0.001, 0.05) };
         let mut goal = self.goal(controls, now, view, &doing);
+        self.quirks.apply(now, &doing, &mut goal);
         goal.fish_visible = fish.is_some();
         let look = fish.unwrap_or(fish::Look::REST);
         (goal.fish_x, goal.fish_y) = (look.x, look.y);
@@ -478,6 +487,7 @@ fn ease_pose(pose: &mut Pose, goal: Pose, dt: f32) -> bool {
     ease(&mut pose.blep, from.blep, 14.);
     ease(&mut pose.yawn, from.yawn, 14.);
     ease(&mut pose.lift, from.lift, 8.);
+    ease(&mut pose.tilt, from.tilt, 7.);
     ease(&mut pose.stretch, from.stretch, 8.);
     ease(&mut pose.compress, from.compress, 8.);
     ease(&mut pose.tail, from.tail, 7.);

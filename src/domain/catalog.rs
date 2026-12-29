@@ -22,6 +22,26 @@ pub enum Personality {
     Lazy,
 }
 
+/// The one thing that a cat does in its own way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Quirk {
+    /// Tilts to one side with a curious look.
+    TiltHead,
+    /// Sleeps with its tongue out, and wakes with a start.
+    SleepBlep,
+    /// Looks away while being petted, but its tail wags.
+    PlayCool,
+    /// Crouches and wiggles at the moving cursor, then hops up.
+    Stalk,
+    /// Pushes the mouse around when the user stops for a moment.
+    PokeMouse,
+    /// Nods off in the middle of typing.
+    DozeOff,
+    /// Lowers its ears and glows for a while after being petted.
+    Melt,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DeskTheme {
@@ -59,6 +79,7 @@ pub struct Cat {
     pub id: String,
     pub name: String,
     pub personality: Personality,
+    pub quirk: Option<Quirk>,
     pub tagline: String,
     #[serde(rename = "deskSkin")]
     pub desk_skin: DeskTheme,

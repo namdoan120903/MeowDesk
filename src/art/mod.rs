@@ -24,6 +24,10 @@ const INVISIBLE: f32 = 0.02;
 const SHY_CAT: &str = "smudge_table";
 /// This cat's head is lower, and so is its hat.
 const LOW_HAT_CAT: &str = "loaf_bread";
+/// This cat blushes more deeply when it is happy.
+const ROSY_CAT: &str = "scottish_fold";
+/// The point on the desk that the body leans and stretches around.
+const BODY_PIVOT: (f32, f32) = (114., 106.);
 
 /// The parts that stay the same across most mouse and typing frames. Those below and above the
 /// eyes are kept apart, so following the cursor redraws only the eyes.
@@ -116,10 +120,10 @@ impl Painter {
         }
 
         let body = self.layers.place(Placement {
-            pivot: (114., 106.),
+            pivot: BODY_PIVOT,
             shift: (0., pose.lift + pose.purr),
+            angle: pose.tilt,
             scale: (1. + pose.stretch, 1. + pose.compress),
-            ..Default::default()
         });
         let mut bg = match known {
             Some(bg) if bg.body == still_body => bg,
@@ -167,7 +171,12 @@ impl Painter {
             scale: (1., 1. + pose.tail_scale),
             ..Default::default()
         });
-        self.layer(&format!("{cat}/tail"), tail, 1.);
+        let lean = self.layers.place(Placement {
+            pivot: BODY_PIVOT,
+            angle: pose.tilt,
+            ..Default::default()
+        });
+        self.layer(&format!("{cat}/tail"), lean.pre_concat(tail), 1.);
         let [left, right] = [(70., pose.ears[0]), (158., pose.ears[1])].map(|(x, angle)| {
             body.pre_concat(self.layers.place(Placement {
                 pivot: (x, 45.),
@@ -199,6 +208,9 @@ impl Painter {
         let blush = if cat == SHY_CAT { pose.blush } else { 1. };
         if blush > 0.01 {
             self.layer(&format!("{cat}/blush"), body, blush);
+        }
+        if cat == ROSY_CAT && pose.blush > INVISIBLE {
+            self.layer(&format!("{cat}/blush"), body, pose.blush);
         }
         self.layer(&format!("{cat}/whiskers"), body, 1.);
     }

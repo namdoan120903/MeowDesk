@@ -1,5 +1,5 @@
 use meodesk::{
-    art::{Face, ART_H, ART_W},
+    art::{Face, Pose, ART_H, ART_W},
     domain::{
         catalog::cats,
         types::{CatMoments, CatMood},
@@ -181,4 +181,145 @@ fn settled_sleep_is_ambient_and_input_restores_full_frame_rate() {
     c.event(TapKind::LeftPaw, now);
     m.step(&c, now, 0.016, view());
     assert!(m.animating && !m.ambient);
+}
+
+/// Runs a cat without gear from `from` to `to` and returns every pose.
+fn run(
+    m: &mut Motion,
+    c: &mut Controls,
+    (from, to): (u64, u64),
+    dt: f32,
+    mut act: impl FnMut(&mut Motion, &mut Controls, u64),
+) -> Vec<Pose> {
+    let view = View {
+        follow: true,
+        mood: CatMood::BongoTyping,
+        ..view()
+    };
+    (from..to)
+        .step_by(16)
+        .map(|now| {
+            act(m, c, now);
+            c.settle(now);
+            m.step(c, now, dt, view)
+        })
+        .collect()
+}
+
+fn stroke(m: &mut Motion, now: u64) {
+    m.hover(0.5 + (now as f32 / 110.).sin() * 0.2, 0.4, now);
+}
+
+/// Late enough that every quirk is due.
+const LATE: u64 = 600_000;
+
+fn awake_cat(id: &str) -> (Motion, Controls) {
+    let mut controls = Controls::default();
+    controls.activity = LATE;
+    (Motion::new(id, None, 7, 0), controls)
+}
+
+#[test]
+fn mochi_tilts_and_comes_back() {
+    let (mut m, mut c) = awake_cat("bongo_classic");
+    let poses = run(&mut m, &mut c, (LATE, LATE + 5_000), 0.016, |_, _, _| {});
+    assert!(poses.iter().any(|p| p.tilt.abs() > 5.));
+    assert_eq!(poses.last().unwrap().tilt, 0.);
+}
+
+#[test]
+fn less_animation_means_no_sudden_quirks() {
+    for cat in cats() {
+        let (mut m, mut c) = awake_cat(&cat.id);
+        let time = (LATE, LATE + 12_000);
+        let poses = run(&mut m, &mut c, time, f32::INFINITY, |_, _, _| {});
+        assert!(
+            poses.iter().all(|p| p.tilt == 0. && p.travel == 0.),
+            "{}",
+            cat.id
+        );
+    }
+}
+
+#[test]
+fn ginger_sleeps_with_its_tongue_out_and_others_do_not() {
+    for (id, tongue) in [("popcat", true), ("bongo_classic", false)] {
+        let (mut m, mut c) = awake_cat(id);
+        let time = (LATE + 70_000, LATE + 72_000);
+        let last = *run(&mut m, &mut c, time, 0.016, |_, _, _| {})
+            .last()
+            .unwrap();
+        assert!(last.asleep);
+        assert_eq!(last.blep > 0.5, tongue, "{id}");
+    }
+}
+
+#[test]
+fn shadow_plays_cool_and_then_gives_in() {
+    let (mut m, mut c) = awake_cat("smudge_table");
+    let time = (LATE, LATE + 5_000);
+    let poses = run(&mut m, &mut c, time, 0.016, |m, _, now| stroke(m, now));
+    let first = poses.iter().position(|p| p.petting).unwrap();
+    assert_eq!(poses[first + 60].face, Face::Open);
+    assert!(poses[first + 60].look < -2.);
+    assert_eq!(poses.last().unwrap().face, Face::Grin);
+}
+
+#[test]
+fn calico_stalks_the_cursor_and_hops() {
+    let (mut m, mut c) = awake_cat("catjam");
+    let time = (LATE, LATE + 4_000);
+    let poses = run(&mut m, &mut c, time, 0.016, |_, c, now| {
+        c.pointer((1000, 300), Rect::new(0, 0, 1000, 600), now);
+    });
+    let first = |found: &dyn Fn(&Pose) -> bool| poses.iter().position(found).unwrap();
+    let crouch = first(&|p| p.lift > 4.5 && p.look > 3.);
+    let left = first(&|p| p.tilt < -1.);
+    let right = first(&|p| p.tilt > 1.);
+    let hop = first(&|p| p.lift < -2.);
+    assert!(crouch < left.min(right) && left.max(right) < hop);
+    let last = poses.last().unwrap();
+    assert_eq!((last.lift, last.tilt), (0., 0.));
+}
+
+#[test]
+fn oreo_leaves_the_mouse_alone_as_soon_as_the_user_types() {
+    let (mut m, mut c) = awake_cat("polite_ollie");
+    let time = (LATE, LATE + 4_700);
+    let poses = run(&mut m, &mut c, time, 0.016, |_, _, _| {});
+    assert!(poses.last().unwrap().travel > 40.);
+    assert!(poses.last().unwrap().dx > 3.);
+    let now = LATE + 4_704;
+    c.event(TapKind::RightPaw, now);
+    let poses = run(&mut m, &mut c, (now, now + 500), 0.016, |_, _, _| {});
+    assert_eq!(poses.last().unwrap().travel, 0.);
+}
+
+#[test]
+fn brioche_keeps_typing_while_it_dozes_off() {
+    let (mut m, mut c) = awake_cat("loaf_bread");
+    let time = (LATE, LATE + 4_000);
+    let poses = run(&mut m, &mut c, time, 0.016, |_, c, now| {
+        if (now - LATE).is_multiple_of(160) {
+            c.event(TapKind::LeftPaw, now);
+        }
+    });
+    let dozing = |p: &&Pose| p.face == Face::Closed && p.lift > 5.;
+    assert!(poses.iter().filter(dozing).any(|p| p.paw_y[0] > 2.));
+    assert_eq!(poses.last().unwrap().face, Face::Open);
+}
+
+#[test]
+fn pudding_glows_a_little_longer_than_it_is_petted() {
+    let (mut m, mut c) = awake_cat("scottish_fold");
+    let time = (LATE, LATE + 8_000);
+    let poses = run(&mut m, &mut c, time, 0.016, |m, _, now| {
+        if now < LATE + 3_000 {
+            stroke(m, now);
+        }
+    });
+    assert!(poses
+        .iter()
+        .any(|p| !p.petting && p.ears[0] < -3.5 && p.blush > 0.9));
+    assert!(poses.last().unwrap().blush == 0.);
 }

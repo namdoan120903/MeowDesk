@@ -1,4 +1,5 @@
 //! Draws the pictures for the README and the tray icon: cargo run --example preview
+//! Or only target/quirks.gif, to check the quirks: cargo run --example preview quirks
 
 use fontdue::{Font, FontSettings};
 use meodesk::{
@@ -495,6 +496,133 @@ fn render_demo(bold: &Font, regular: &Font) {
     save_gif("docs/demo.gif", &frames, (FRAME / 10) as u16);
 }
 
+/// Plays the quirk of each cat side by side, with the input that brings it out.
+fn render_quirks(bold: &Font, regular: &Font) {
+    const CELL: (f32, f32) = (240., 190.);
+    const COLS: usize = 4;
+    const STEP: u64 = 10;
+    const FRAME: u64 = 50;
+    const END: u64 = 9_000;
+    /// Late enough that every quirk is due.
+    const START: u64 = 600_000;
+    let scripts = [
+        ("bongo_classic", "tilts its head"),
+        ("popcat", "sleeps with its tongue out"),
+        ("smudge_table", "plays cool when petted"),
+        ("catjam", "stalks the cursor"),
+        ("polite_ollie", "pokes the mouse"),
+        ("loaf_bread", "dozes off while typing"),
+        ("scottish_fold", "melts when petted"),
+    ];
+    let area = Area::new(0, 0, 1000, 600);
+    let mut cast: Vec<_> = scripts
+        .iter()
+        .map(|&(cat, note)| {
+            let mut controls = Controls::default();
+            controls.activity = START;
+            let painter = Painter::new(ART_W as u32, ART_H as u32);
+            (cat, note, controls, Motion::new(cat, None, 7, 0), painter)
+        })
+        .collect();
+    let rows = cast.len().div_ceil(COLS);
+    let mut frames = Vec::new();
+    for t in (0..END).step_by(STEP as usize) {
+        let mut pm =
+            Pixmap::new((CELL.0 * COLS as f32) as u32, (CELL.1 * rows as f32) as u32).unwrap();
+        pm.fill(Color::from_rgba8(BG[0], BG[1], BG[2], 255));
+        for (i, (cat, note, controls, motion, painter)) in cast.iter_mut().enumerate() {
+            // Ginger falls asleep, so skip most of the wait.
+            let skipped = if *cat == "popcat" && t >= 1_500 {
+                70_000
+            } else {
+                0
+            };
+            let now = START + t + skipped;
+            let typing = match *cat {
+                "loaf_bread" => t >= 2_000,
+                "popcat" => !(1_200..6_500).contains(&t),
+                "bongo_classic" | "polite_ollie" => t < 1_200,
+                _ => false,
+            };
+            if typing && t % 140 == 0 {
+                let left = t / 140 % 2 == 0;
+                let (up, down) = if left {
+                    (TapKind::RightPawUp, TapKind::LeftPaw)
+                } else {
+                    (TapKind::LeftPawUp, TapKind::RightPaw)
+                };
+                controls.event(up, now);
+                controls.event(down, now);
+            } else if !typing {
+                controls.event(TapKind::LeftPawUp, now);
+                controls.event(TapKind::RightPawUp, now);
+            }
+            if *cat == "catjam" && (1_500..4_500).contains(&t) {
+                let x = 500 + (t as i32 - 1_500) / 6;
+                controls.pointer((x, 300), area, now);
+            }
+            controls.settle(now);
+            let petted = matches!(*cat, "smudge_table" | "scottish_fold");
+            let stroke = petted && (1_500..5_500).contains(&t);
+            let hand = (0.5 + (t as f32 / 110.).sin() * 0.2, 0.4);
+            if stroke {
+                motion.hover(hand.0, hand.1, now);
+            }
+            let view = View {
+                drag: false,
+                buddy: 0,
+                follow: true,
+                // Nothing pulls a cat away from deep work, so this holds Mochi back at first.
+                mood: if *cat == "bongo_classic" && t < 3_000 {
+                    CatMood::DeepFlow
+                } else {
+                    CatMood::BongoTyping
+                },
+            };
+            let pose = motion.step(controls, now, STEP as f32 / 1000., view);
+            if t % FRAME != 0 {
+                continue;
+            }
+            let x = (i % COLS) as f32 * CELL.0;
+            let y = (i / COLS) as f32 * CELL.1;
+            painter.draw(cat, &CatOutfit::default(), pose, None);
+            paste(&mut pm, &painter.pixels, x + 9., y + 10.);
+            let name = &cats().iter().find(|c| c.id == *cat).unwrap().name;
+            let left = |font, text, px| x + (CELL.0 - measure(font, text, px)) * 0.5;
+            draw_text(
+                &mut pm,
+                bold,
+                name,
+                left(bold, name, 17.),
+                y + 138.,
+                17.,
+                PINK,
+            );
+            draw_text(
+                &mut pm,
+                regular,
+                note,
+                left(regular, note, 13.),
+                y + 160.,
+                13.,
+                MUTED,
+            );
+            if stroke {
+                draw_cursor(&mut pm, x + 9. + hand.0 * ART_W, y + 10. + hand.1 * ART_H);
+            }
+        }
+        if t % FRAME == 0 {
+            frames.push(pm);
+        }
+    }
+    for t in [1_400, 2_250, 2_600, 2_850, 3_700, 4_800] {
+        frames[(t / FRAME) as usize]
+            .save_png(format!("target/quirks_{t}.png"))
+            .unwrap();
+    }
+    save_gif("target/quirks.gif", &frames, (FRAME / 10) as u16);
+}
+
 fn render_app_icons() {
     let svg = include_str!("../assets/icon.svg");
     let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
@@ -509,6 +637,11 @@ fn render_app_icons() {
 fn main() {
     let bold = load_font(include_bytes!("../assets/fonts/Fredoka-Bold.ttf"));
     let regular = load_font(include_bytes!("../assets/fonts/Fredoka-Medium.ttf"));
+    if std::env::args().nth(1).as_deref() == Some("quirks") {
+        render_quirks(&bold, &regular);
+        println!("Made target/quirks.gif");
+        return;
+    }
     render_cats_poster(&bold, &regular);
     render_panel_preview();
     render_app_icons();
