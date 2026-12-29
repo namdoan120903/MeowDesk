@@ -146,6 +146,8 @@ mod native {
         frame: Rc<RefCell<Option<cairo::ImageSurface>>>,
         /// When the clickable shape was last set.
         shaped: Cell<Option<Instant>>,
+        /// Whether the desktop can show windows that are partly transparent.
+        see_through: Cell<bool>,
         /// The picture changed after that.
         outdated: Cell<bool>,
         click_through: Cell<bool>,
@@ -189,6 +191,7 @@ mod native {
                 area,
                 frame,
                 shaped: Cell::new(None),
+                see_through: Cell::new(true),
                 outdated: Cell::new(true),
                 click_through: Cell::new(false),
             }
@@ -212,28 +215,42 @@ mod native {
 
         /// Lets clicks through where the picture is empty.
         pub fn follow(&self, window: &Window, pixmap: &Pixmap, _cursor: (f32, f32)) {
+            let gtk_win = window.gtk_window();
+            let scale = self.area.scale_factor();
+            // Some remote desktops have no pictures with transparency at all.
+            let has_alpha = gtk_win.visual().is_none_or(|v| v.depth() == 32);
+            let see_through = has_alpha && self.area.screen().is_none_or(|s| s.is_composited());
+            let changed = self.see_through.replace(see_through) != see_through;
+            if changed {
+                self.outdated.set(true);
+            }
+            if !see_through && self.outdated.get() {
+                // This desktop would show a black box around the picture, so cut it off.
+                gtk_win.shape_combine_region(Some(&covered(pixmap, scale, 128)));
+            } else if see_through && changed {
+                gtk_win.shape_combine_region(None);
+            }
+
             let is_old = |at: Instant| at.elapsed() >= SHAPE_EVERY;
-            let is_due = self.outdated.get() && self.shaped.get().is_none_or(is_old);
-            if is_due && !self.click_through.get() {
-                self.outdated.set(false);
+            let is_due = self.shaped.get().is_none_or(is_old);
+            if self.outdated.get() && !self.click_through.get() && (is_due || !see_through) {
                 self.shaped.set(Some(Instant::now()));
-                let shape = visible_shape(pixmap, self.area.scale_factor());
-                window.gtk_window().input_shape_combine_region(Some(&shape));
+                gtk_win.input_shape_combine_region(Some(&covered(pixmap, scale, 1)));
+                self.outdated.set(false);
             }
         }
 
         /// Gives the keyboard to the window each time it is shown. Window managers ignore this
-        /// before the window is on the screen, and may refuse it without the current time.
+        /// before the window is on the screen.
         pub fn focus_when_shown(window: &Window) {
             window.gtk_window().connect_map_event(|gtk_win, _| {
-                let is_x11 = |w: &gdk::Window| w.type_().name() == "GdkX11Window";
-                if let Some(w) = gtk_win.window().filter(is_x11) {
-                    // SAFETY: the window is alive, and it is one of X11.
-                    let now = unsafe { gdk_x11_sys::gdk_x11_get_server_time(w.as_ptr().cast()) };
-                    gtk_win.present_with_time(now);
-                }
+                take_focus(gtk_win);
                 glib::Propagation::Proceed
             });
+        }
+
+        pub fn focus(window: &Window) {
+            take_focus(window.gtk_window());
         }
 
         /// Lets every click go to what is behind the window.
@@ -249,19 +266,35 @@ mod native {
         }
     }
 
-    /// What the picture covers, in logical pixels: one bar for each row.
-    fn visible_shape(pixmap: &Pixmap, scale: i32) -> cairo::Region {
-        let width = pixmap.width() as usize;
-        let rows = pixmap.pixels().chunks_exact(width * scale as usize);
-        let bars: Vec<_> = rows
-            .enumerate()
-            .filter_map(|(y, row)| {
-                let row = &row[..width];
-                let left = row.iter().position(|c| c.alpha() > 0)? as i32 / scale;
-                let right = row.iter().rposition(|c| c.alpha() > 0)? as i32 / scale + 1;
-                Some(cairo::RectangleInt::new(left, y as i32, right - left, 1))
-            })
-            .collect();
+    /// Window managers may refuse this without the current time.
+    fn take_focus(gtk_win: &gtk::ApplicationWindow) {
+        let is_x11 = |w: &gdk::Window| w.type_().name() == "GdkX11Window";
+        if let Some(w) = gtk_win.window().filter(is_x11) {
+            // SAFETY: the window is alive, and it is one of X11.
+            let now = unsafe { gdk_x11_sys::gdk_x11_get_server_time(w.as_ptr().cast()) };
+            gtk_win.present_with_time(now);
+        }
+    }
+
+    /// Where the picture is at least this opaque, in logical pixels.
+    fn covered(pixmap: &Pixmap, scale: i32, alpha: u8) -> cairo::Region {
+        let (width, step) = (pixmap.width() as usize, scale as usize);
+        let mut bars = Vec::new();
+        for (y, rows) in pixmap.pixels().chunks_exact(width * step).enumerate() {
+            let mut x = 0;
+            let row = rows[..width].iter().step_by(step);
+            for run in row
+                .map(|c| c.alpha() >= alpha)
+                .collect::<Vec<_>>()
+                .chunk_by(|a, b| a == b)
+            {
+                let length = run.len() as i32;
+                if run[0] {
+                    bars.push(cairo::RectangleInt::new(x, y as i32, length, 1));
+                }
+                x += length;
+            }
+        }
         cairo::Region::create_rectangles(&bars)
     }
 }

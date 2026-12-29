@@ -169,10 +169,17 @@ impl PetWindow for Pet {
 
 struct Panel {
     window: Window,
+    pos: (i32, i32),
     surface: NativeSurface,
     ui: UiPanel,
     visible: bool,
+    shown_since: Instant,
     hidden_since: Instant,
+    #[cfg(target_os = "linux")]
+    focused_since: Option<Instant>,
+    /// When something else took the focus, after the panel had it for a while.
+    #[cfg(target_os = "linux")]
+    unfocused_since: Option<Instant>,
     cursor: (f32, f32),
     /// Gets the focus back when the panel closes.
     #[cfg(target_os = "macos")]
@@ -189,12 +196,29 @@ impl Panel {
             surface: NativeSurface::attach(&window, size),
             ui: UiPanel::new(window.scale_factor() as f32),
             window,
+            pos: (0, 0),
             visible: false,
+            shown_since: Instant::now(),
             hidden_since: Instant::now(),
+            #[cfg(target_os = "linux")]
+            focused_since: None,
+            #[cfg(target_os = "linux")]
+            unfocused_since: None,
             cursor: (0., 0.),
             #[cfg(target_os = "macos")]
             before: None,
         })
+    }
+
+    /// Whether it opened so recently that nobody can want it closed yet.
+    fn is_new(&self) -> bool {
+        self.shown_since.elapsed() < Duration::from_millis(400)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn rect(&self) -> Rect {
+        let (x, y) = self.pos;
+        Rect::new(x, y, x + PANEL_LOGICAL_W as i32, y + PANEL_LOGICAL_H as i32)
     }
 
     fn show(&mut self, pets: &[Pet], cat: usize, area: Rect, engine: &CompanionEngine) {
@@ -206,9 +230,16 @@ impl Panel {
             .collect();
         let (w, h) = (PANEL_LOGICAL_W as i32, PANEL_LOGICAL_H as i32);
         let (x, y) = layout::panel_origin(pets[cat].rect(), area, w, h, &others);
+        self.pos = (x, y);
         self.window.set_outer_position(LogicalPosition::new(x, y));
         self.repaint(engine);
         self.visible = true;
+        self.shown_since = Instant::now();
+        #[cfg(target_os = "linux")]
+        {
+            self.focused_since = None;
+            self.unfocused_since = None;
+        }
         #[cfg(target_os = "macos")]
         {
             self.before = platform::FocusedApp::now();
@@ -329,6 +360,9 @@ struct App {
     due: Option<Instant>,
     #[cfg(target_os = "linux")]
     alarm: clock::Alarm,
+    /// How many clicks there were until the last frame.
+    #[cfg(target_os = "linux")]
+    presses: u32,
     #[cfg(target_os = "macos")]
     refreshes: clock::Refreshes,
 }
@@ -365,6 +399,8 @@ pub fn run() -> io::Result<()> {
         due: None,
         #[cfg(target_os = "linux")]
         alarm: clock::Alarm::default(),
+        #[cfg(target_os = "linux")]
+        presses: 0,
         #[cfg(target_os = "macos")]
         refreshes: clock::Refreshes::new(),
     };
@@ -442,6 +478,8 @@ impl App {
         }
         self.session.poll_input(&self.pets);
         self.follow_drag();
+        #[cfg(target_os = "linux")]
+        self.watch_panel();
         self.tick(target);
         self.pets.iter_mut().for_each(Pet::follow_scale);
         self.draw_frame(now);
@@ -544,12 +582,48 @@ impl App {
         }
     }
 
+    /// Closes the panel when the user goes on to something else. On Linux an input method or the
+    /// window manager can take the focus for a moment, or never give it, so losing it does not
+    /// mean that by itself.
+    #[cfg(target_os = "linux")]
+    fn watch_panel(&mut self) {
+        const GONE: Duration = Duration::from_millis(150);
+        let presses = self.session.input.presses();
+        let clicked = std::mem::replace(&mut self.presses, presses) != presses;
+        let Some(panel) = self.panel.as_mut().filter(|p| p.visible) else {
+            return;
+        };
+        let left = panel.unfocused_since.is_some_and(|at| at.elapsed() >= GONE);
+        let (x, y) = self.session.input.cursor_pos();
+        let clicked_elsewhere = clicked
+            && !panel.rect().contains(x, y)
+            && !self.pets.iter().any(|p| p.rect().contains(x, y));
+        if left || clicked_elsewhere {
+            panel.hide();
+            self.reopen_after_ms = self.session.now_ms() + REOPEN_DELAY_MS;
+        }
+    }
+
     fn handle_panel_event(&mut self, event: WindowEvent) {
         let Some(panel) = &mut self.panel else {
             return;
         };
         let engine = &self.session.engine;
+        #[cfg_attr(target_os = "linux", allow(unreachable_patterns))]
         match event {
+            #[cfg(target_os = "linux")]
+            WindowEvent::Focused(focused) => {
+                const STEADY: Duration = Duration::from_secs(1);
+                let had_it = panel.focused_since.take();
+                panel.unfocused_since = None;
+                if focused {
+                    panel.focused_since = Some(Instant::now());
+                } else if had_it.is_some_and(|at| at.elapsed() >= STEADY) {
+                    panel.unfocused_since = Some(Instant::now());
+                } else if panel.visible && panel.is_new() {
+                    NativeSurface::focus(&panel.window);
+                }
+            }
             WindowEvent::CloseRequested | WindowEvent::Focused(false) => {
                 if panel.visible {
                     // The user already chose where the focus goes.
@@ -693,7 +767,10 @@ impl App {
 
     fn toggle_panel(&mut self, cat: usize, target: &Target) {
         if let Some(panel) = self.panel.as_mut().filter(|p| p.visible) {
-            panel.hide();
+            // One click can arrive twice.
+            if !panel.is_new() {
+                panel.hide();
+            }
             return;
         }
         if self.session.now_ms() < self.reopen_after_ms || cat >= self.pets.len() {

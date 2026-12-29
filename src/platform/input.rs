@@ -130,6 +130,9 @@ pub(super) struct SharedInput {
     last_mouse_tap_ms: AtomicU64,
     keys: AtomicU32,
     clicks: AtomicU32,
+    /// All clicks since the start.
+    #[cfg(target_os = "linux")]
+    presses: AtomicU32,
     scroll_ticks: AtomicU32,
     mouse_distance_px: AtomicU32,
     cursor: [AtomicI32; 2],
@@ -163,6 +166,8 @@ impl SharedInput {
             last_mouse_tap_ms: AtomicU64::new(0),
             keys: AtomicU32::new(0),
             clicks: AtomicU32::new(0),
+            #[cfg(target_os = "linux")]
+            presses: AtomicU32::new(0),
             scroll_ticks: AtomicU32::new(0),
             mouse_distance_px: AtomicU32::new(0),
             cursor: pair(cursor),
@@ -190,6 +195,8 @@ impl SharedInput {
 
     pub fn clicked(&self) -> bool {
         self.clicks.fetch_add(1, Ordering::Relaxed);
+        #[cfg(target_os = "linux")]
+        self.presses.fetch_add(1, Ordering::Relaxed);
         self.mouse_tap(TapKind::MouseClick)
     }
 
@@ -259,6 +266,12 @@ impl SharedInput {
     pub fn start_at(&self, at: (i32, i32)) {
         store(&self.cursor, at);
         store(&self.counted, at);
+    }
+
+    /// How many clicks there were since the start.
+    #[cfg(target_os = "linux")]
+    pub fn presses(&self) -> u32 {
+        self.presses.load(Ordering::Relaxed)
     }
 
     pub fn cursor(&self) -> (i32, i32) {

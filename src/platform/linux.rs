@@ -732,6 +732,11 @@ impl LinuxInputHook {
     /// The window thread polls by itself here, so there is nothing to wake.
     pub fn acknowledge(&self) {}
 
+    /// How many clicks there were since the start, in any window.
+    pub fn presses(&self) -> u32 {
+        self.shared.input.presses()
+    }
+
     pub fn left_button_held(&self) -> bool {
         self.shared.left_button.load(Ordering::Acquire)
     }
