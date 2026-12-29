@@ -1,46 +1,142 @@
-use serde::Deserialize;
+//! The cats, their gear and the desk themes. Their ids are stored in save files and name the
+//! art folders, so never rename one.
 
-// Core curated cat catalog shared with the frontend.
-// Legacy save IDs are preserved for the core roster so existing profiles stay compatible.
+use std::sync::LazyLock;
+
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_CAT_ID: &str = "bongo_classic";
+/// How many cats fit on the desk.
+pub const MAX_CATS: usize = 4;
+
+/// How a cat behaves. The timings are in `assets/personalities.json`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Personality {
+    #[default]
+    Gentle,
+    Goofy,
+    Aloof,
+    Curious,
+    Playful,
+    Lazy,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeskTheme {
+    #[default]
+    Cream,
+    Pink,
+    Matcha,
+    Dark,
+}
+
+impl DeskTheme {
+    pub const ALL: [Self; 4] = [Self::Cream, Self::Pink, Self::Matcha, Self::Dark];
+
+    /// The theme the user chose, or else the cat's own.
+    pub fn for_cat(cat: &str, chosen: Option<Self>) -> Self {
+        chosen
+            .or_else(|| find_cat(cat).map(|c| c.desk_skin))
+            .unwrap_or_default()
+    }
+
+    /// Its folder in `assets`.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Self::Cream => "desk",
+            Self::Pink => "desk_pink",
+            Self::Matcha => "desk_matcha",
+            Self::Dark => "desk_dark",
+        }
+    }
+}
+
+/// A cat from `assets/cats.json`.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Cat {
     pub id: String,
     pub name: String,
-    #[serde(default = "default_personality")]
-    pub personality: String,
-    #[serde(default)]
+    pub personality: Personality,
     pub tagline: String,
-    #[serde(rename = "deskSkin", default)]
-    pub desk_skin: Option<String>,
+    #[serde(rename = "deskSkin")]
+    pub desk_skin: DeskTheme,
 }
 
-fn default_personality() -> String {
-    "gentle".to_string()
-}
-
-pub const DEFAULT_CAT_ID: &str = "bongo_classic";
-
-pub fn cats() -> Vec<Cat> {
-    serde_json::from_str(include_str!("../../assets/cats.json")).expect("invalid cat catalog")
-}
-
-pub fn desk_folder(cat_id: &str, pref: Option<&str>) -> &'static str {
-    let resolved = match pref {
-        Some("cream" | "pink" | "matcha" | "dark") => pref,
-        _ => None,
-    };
-    let skin = resolved.map(str::to_string).or_else(|| {
-        cats()
-            .into_iter()
-            .find(|c| c.id == cat_id)
-            .and_then(|c| c.desk_skin)
+/// Every cat, with the default one first.
+pub fn cats() -> &'static [Cat] {
+    static CATS: LazyLock<Vec<Cat>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../assets/cats.json"))
+            .expect("the embedded cat list is valid")
     });
-    match skin.as_deref() {
-        Some("pink") => "desk_pink",
-        Some("matcha") => "desk_matcha",
-        Some("dark") => "desk_dark",
-        _ => "desk",
+    &CATS
+}
+
+pub fn find_cat(id: &str) -> Option<&'static Cat> {
+    cats().iter().find(|cat| cat.id == id)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GearSlot {
+    Hat,
+    Glasses,
+    Collar,
+    Prop,
+}
+
+impl GearSlot {
+    pub const ALL: [Self; 4] = [Self::Hat, Self::Glasses, Self::Collar, Self::Prop];
+
+    /// Its folder in `assets`.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Self::Hat => "hat",
+            Self::Glasses => "glasses",
+            Self::Collar => "collar",
+            Self::Prop => "prop",
+        }
     }
+}
+
+/// How a hat moves with the cat's mood.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HatMotion {
+    #[default]
+    Still,
+    Bounce,
+    Droop,
+    Sway,
+}
+
+/// A piece of gear from `assets/gear.json`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Item {
+    pub id: String,
+    pub name: String,
+    pub slot: GearSlot,
+    #[serde(default)]
+    pub motion: HatMotion,
+}
+
+pub fn items() -> &'static [Item] {
+    static ITEMS: LazyLock<Vec<Item>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../assets/gear.json"))
+            .expect("the embedded gear list is valid")
+    });
+    &ITEMS
+}
+
+pub fn items_for(slot: GearSlot) -> impl Iterator<Item = &'static Item> {
+    items().iter().filter(move |item| item.slot == slot)
+}
+
+pub fn hat_motion(hat: Option<&str>) -> HatMotion {
+    items_for(GearSlot::Hat)
+        .find(|item| Some(item.id.as_str()) == hat)
+        .map_or_else(HatMotion::default, |item| item.motion)
 }
 
 #[cfg(test)]
@@ -49,13 +145,22 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn curated_catalog_has_unique_ids_and_default_first() {
-        let all = cats();
-        assert!(!all.is_empty());
-        assert_eq!(
-            all.iter().map(|c| &c.id).collect::<HashSet<_>>().len(),
-            all.len()
-        );
-        assert_eq!(all[0].id, DEFAULT_CAT_ID);
+    fn ids_are_unique_and_the_default_cat_is_first() {
+        let ids: HashSet<_> = cats().iter().map(|cat| &cat.id).collect();
+        assert_eq!(ids.len(), cats().len());
+        assert_eq!(cats()[0].id, DEFAULT_CAT_ID);
+        for slot in GearSlot::ALL {
+            let ids: HashSet<_> = items_for(slot).map(|item| &item.id).collect();
+            assert_eq!(ids.len(), items_for(slot).count(), "{slot:?}");
+        }
+    }
+
+    #[test]
+    fn a_chosen_theme_replaces_the_one_of_the_cat() {
+        let own = find_cat("siamese").unwrap().desk_skin;
+        assert_eq!(own, DeskTheme::Matcha);
+        assert_eq!(DeskTheme::for_cat("siamese", None), own);
+        let chosen = Some(DeskTheme::Pink);
+        assert_eq!(DeskTheme::for_cat("siamese", chosen), DeskTheme::Pink);
     }
 }

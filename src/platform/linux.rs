@@ -1,21 +1,23 @@
-use std::ffi::CString;
+use std::ffi::{c_ulong, CString};
+use std::io;
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gtk::gdk::prelude::MonitorExt;
 use x11::xlib;
 
-use crate::domain::types::{InputDelta, SmartFocusConsent, WorkCategory};
-use crate::platform::focus_rules::{classify_process_and_title, friendly_app_name, is_browser_app};
-use crate::platform::input_filter::KeyRepeatFilter;
-use crate::platform::{FocusSensor, InputSensor, Rect, TapKind};
+use super::focus_rules::app_use;
+use super::input::{KeyTracker, Paw, SharedInput};
+use super::{Rect, TapKind};
+use crate::domain::types::{AppUse, InputDelta, SmartFocusConsent};
 
-const TAP_THROTTLE_MS: u64 = 33;
+/// How often the keyboard and the pointer are read.
+const POLL_EVERY: Duration = Duration::from_millis(16);
 
 pub fn query_primary_work_area() -> Option<Rect> {
     // Prefer GDK primary monitor workarea (works on both X11 and Wayland once GTK is initialized).
@@ -33,46 +35,181 @@ pub fn query_primary_work_area() -> Option<Rect> {
             }
         }
     }
-    // Fallback to X11 root screen dimensions.
+    // Without GDK, use the whole X11 screen.
+    with_display(|dpy| {
+        // SAFETY: the connection is open.
+        let (w, h) = unsafe {
+            let screen = xlib::XDefaultScreen(dpy);
+            (
+                xlib::XDisplayWidth(dpy, screen),
+                xlib::XDisplayHeight(dpy, screen),
+            )
+        };
+        (w > 0 && h > 0).then(|| Rect::new(0, 0, w, h))
+    })?
+}
+
+/// The user's Pictures folder.
+pub fn pictures_dir() -> Option<PathBuf> {
+    gtk::glib::user_special_dir(gtk::glib::UserDirectory::Pictures)
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+}
+
+/// Opens the folder that holds a saved file.
+pub fn reveal_file(path: &std::path::Path) {
+    if let Some(dir) = path.parent() {
+        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+    }
+}
+
+unsafe extern "C" fn ignore_x_error(_: *mut xlib::Display, _: *mut xlib::XErrorEvent) -> i32 {
+    0
+}
+
+/// Runs `ask` with a connection of its own. Returns `None` when there is no X11.
+/// Call this on the main thread.
+fn with_display<T>(ask: impl FnOnce(*mut xlib::Display) -> T) -> Option<T> {
+    // SAFETY: the connection is opened and closed here and used by this thread only.
     unsafe {
         let dpy = xlib::XOpenDisplay(ptr::null());
         if dpy.is_null() {
             return None;
         }
-        let screen = xlib::XDefaultScreen(dpy);
-        let w = xlib::XDisplayWidth(dpy, screen);
-        let h = xlib::XDisplayHeight(dpy, screen);
+        // A window can close at any moment, and the default handler would end the app.
+        let handler = xlib::XSetErrorHandler(Some(ignore_x_error));
+        let answer = ask(dpy);
+        xlib::XSync(dpy, xlib::False);
+        xlib::XSetErrorHandler(handler);
         xlib::XCloseDisplay(dpy);
-        if w > 0 && h > 0 {
-            Some(Rect::new(0, 0, w, h))
-        } else {
-            None
-        }
+        Some(answer)
     }
 }
 
-pub fn set_auto_start(enabled: bool) {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    let Some(config_dir) = base else {
-        return;
-    };
-    let dir = config_dir.join("autostart");
-    let desktop = dir.join("meodesk.desktop");
-    if enabled {
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let _ = std::fs::create_dir_all(&dir);
-        let content = format!(
-            "[Desktop Entry]\nType=Application\nName=MeowDesk\nExec=\"{}\"\nX-GNOME-Autostart-enabled=true\n",
-            exe.to_string_lossy()
-        );
-        let _ = std::fs::write(&desktop, content);
-    } else {
-        let _ = std::fs::remove_file(&desktop);
+/// Finds the monitor that shows a full-screen app. It reads window states and sizes, never
+/// names. Windows of native Wayland apps are not visible to it.
+#[derive(Default)]
+pub struct FullscreenWatch {
+    window: xlib::Window,
+}
+
+impl FullscreenWatch {
+    pub fn new() -> Self {
+        Self::default()
     }
+
+    /// Call this on the main thread.
+    pub fn poll(&mut self) -> Option<Rect> {
+        // SAFETY: the connection stays open during the call.
+        with_display(|dpy| unsafe { self.find(dpy) })?
+    }
+
+    unsafe fn find(&mut self, dpy: *mut xlib::Display) -> Option<Rect> {
+        let root = xlib::XDefaultRootWindow(dpy);
+        let front = window_list(dpy, root, "_NET_ACTIVE_WINDOW", xlib::XA_WINDOW)
+            .first()
+            .copied()
+            // The wallpaper can be one window behind all monitors, so a click on it does not
+            // say which monitor the user went to.
+            .filter(|&w| w != 0 && !is_desktop(dpy, w));
+        if let Some(front) = front.filter(|&w| is_fullscreen(dpy, w)) {
+            self.window = front;
+            return window_area(dpy, front);
+        }
+        // A game or video still fills its monitor while the user works on another one.
+        let area = Some(self.window)
+            .filter(|&w| w != 0 && is_fullscreen(dpy, w))
+            .and_then(|w| window_area(dpy, w))
+            .filter(|area| {
+                front
+                    .and_then(|w| window_area(dpy, w))
+                    .is_none_or(|r| !r.is_centered_in(area))
+            });
+        if area.is_none() {
+            self.window = 0;
+        }
+        area
+    }
+}
+
+/// Reads a window property that holds a list of ids.
+unsafe fn window_list(
+    dpy: *mut xlib::Display,
+    window: xlib::Window,
+    name: &str,
+    kind: xlib::Atom,
+) -> Vec<c_ulong> {
+    let Some((bytes, 32)) = x11_window_property(dpy, window, name, kind) else {
+        return Vec::new();
+    };
+    // Xlib hands out 32-bit items as C longs, whatever their size is.
+    let (items, _) = bytes.as_chunks();
+    items
+        .iter()
+        .map(|&item| c_ulong::from_ne_bytes(item))
+        .collect()
+}
+
+unsafe fn is_fullscreen(dpy: *mut xlib::Display, window: xlib::Window) -> bool {
+    let wanted = xlib::XInternAtom(dpy, c"_NET_WM_STATE_FULLSCREEN".as_ptr(), xlib::False);
+    window_list(dpy, window, "_NET_WM_STATE", xlib::XA_ATOM).contains(&wanted)
+}
+
+unsafe fn is_desktop(dpy: *mut xlib::Display, window: xlib::Window) -> bool {
+    let wanted = xlib::XInternAtom(dpy, c"_NET_WM_WINDOW_TYPE_DESKTOP".as_ptr(), xlib::False);
+    window_list(dpy, window, "_NET_WM_WINDOW_TYPE", xlib::XA_ATOM).contains(&wanted)
+}
+
+/// Where a visible window is, in the logical pixels that cat positions use.
+unsafe fn window_area(dpy: *mut xlib::Display, window: xlib::Window) -> Option<Rect> {
+    let root = xlib::XDefaultRootWindow(dpy);
+    let mut attrs: xlib::XWindowAttributes = std::mem::zeroed();
+    let (mut x, mut y, mut child) = (0, 0, 0);
+    if xlib::XGetWindowAttributes(dpy, window, &mut attrs) == 0
+        || attrs.map_state != xlib::IsViewable
+        || xlib::XTranslateCoordinates(dpy, window, root, 0, 0, &mut x, &mut y, &mut child) == 0
+    {
+        return None;
+    }
+    let scale = logical_scale();
+    Some(Rect::new(
+        x / scale,
+        y / scale,
+        (x + attrs.width) / scale,
+        (y + attrs.height) / scale,
+    ))
+}
+
+/// Device pixels per logical pixel. X11 uses one scale for all monitors.
+/// Call this on the main thread.
+fn logical_scale() -> i32 {
+    gtk::gdk::Display::default()
+        .and_then(|d| d.monitor(0))
+        .map_or(1, |m| m.scale_factor().max(1))
+}
+
+fn to_logical((x, y): (i32, i32)) -> (i32, i32) {
+    let scale = logical_scale();
+    (x / scale, y / scale)
+}
+
+/// Chooses whether the desktop starts the app when the user signs in.
+pub fn set_auto_start(enabled: bool) -> io::Result<()> {
+    let config = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+        .ok_or(io::ErrorKind::NotFound)?;
+    let dir = config.join("autostart");
+    let entry = dir.join("meodesk.desktop");
+    if !enabled {
+        return super::remove_if_present(&entry);
+    }
+    let exe = std::env::current_exe()?;
+    std::fs::create_dir_all(&dir)?;
+    let text = format!(
+        "[Desktop Entry]\nType=Application\nName=MeowDesk\nExec=\"{}\"\nX-GNOME-Autostart-enabled=true\n",
+        exe.display()
+    );
+    std::fs::write(entry, text)
 }
 
 unsafe fn x11_window_property(
@@ -125,288 +262,222 @@ unsafe fn x11_window_property(
     Some((slice, actual_format))
 }
 
-pub fn sample_foreground_app(
-    consent: SmartFocusConsent,
-    browser_keyword_nudge: bool,
-) -> Option<(WorkCategory, Option<String>)> {
-    if consent != SmartFocusConsent::Granted {
-        return None;
-    }
-    unsafe {
-        let dpy = xlib::XOpenDisplay(ptr::null());
-        if dpy.is_null() {
-            return Some((WorkCategory::Neutral, None));
-        }
-        let root = xlib::XDefaultRootWindow(dpy);
-        let active_win = x11_window_property(dpy, root, "_NET_ACTIVE_WINDOW", xlib::XA_WINDOW)
-            .and_then(|(bytes, fmt)| {
-                if fmt == 32 && bytes.len() >= std::mem::size_of::<std::ffi::c_long>() {
-                    let raw = std::ffi::c_long::from_ne_bytes(
-                        bytes[..std::mem::size_of::<std::ffi::c_long>()]
-                            .try_into()
-                            .ok()?,
-                    );
-                    Some(raw as xlib::Window)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0);
-
-        if active_win == 0 {
-            xlib::XCloseDisplay(dpy);
-            return Some((WorkCategory::Neutral, None));
-        }
-
-        let pid = x11_window_property(dpy, active_win, "_NET_WM_PID", xlib::XA_CARDINAL)
-            .and_then(|(bytes, fmt)| {
-                if fmt == 32 && bytes.len() >= std::mem::size_of::<std::ffi::c_long>() {
-                    let raw = std::ffi::c_long::from_ne_bytes(
-                        bytes[..std::mem::size_of::<std::ffi::c_long>()]
-                            .try_into()
-                            .ok()?,
-                    );
-                    Some(raw as u32)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0);
-
-        let comm = if pid > 0 {
-            std::fs::read_to_string(format!("/proc/{pid}/comm"))
-                .ok()
-                .map(|s| s.trim().to_ascii_lowercase())
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-
-        let app_name = friendly_app_name(&comm);
-        let title_opt = if is_browser_app(&comm) && browser_keyword_nudge {
-            x11_window_property(dpy, active_win, "_NET_WM_NAME", xlib::AnyPropertyType as u64)
-                .or_else(|| {
-                    x11_window_property(dpy, active_win, "WM_NAME", xlib::AnyPropertyType as u64)
-                })
-                .map(|(bytes, _)| String::from_utf8_lossy(&bytes).trim_end_matches('\0').to_string())
-        } else {
-            None
-        };
-
-        xlib::XCloseDisplay(dpy);
-        Some((
-            classify_process_and_title(&comm, title_opt.as_deref(), browser_keyword_nudge),
-            app_name,
-        ))
-    }
+/// The app that the user works in. Without consent it asks the system nothing at all.
+pub fn sample_foreground_app(consent: SmartFocusConsent) -> Option<AppUse> {
+    (consent == SmartFocusConsent::Granted)
+        .then(|| app_use(&foreground_program().unwrap_or_default()))
 }
 
-pub struct LinuxFocusSensor;
-
-impl FocusSensor for LinuxFocusSensor {
-    fn sample_category(
-        &self,
-        consent: SmartFocusConsent,
-        browser_keyword_nudge: bool,
-    ) -> Option<WorkCategory> {
-        sample_foreground_app(consent, browser_keyword_nudge).map(|(c, _)| c)
-    }
+fn foreground_program() -> Option<String> {
+    let pid = with_display(|dpy| {
+        // SAFETY: the connection stays open during the calls.
+        unsafe {
+            let root = xlib::XDefaultRootWindow(dpy);
+            let front = *window_list(dpy, root, "_NET_ACTIVE_WINDOW", xlib::XA_WINDOW).first()?;
+            let pids = window_list(dpy, front, "_NET_WM_PID", xlib::XA_CARDINAL);
+            pids.first().copied()
+        }
+    })??;
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    Some(name.trim().to_string())
 }
 
-/// Maps X11 hardware keycodes (evdev + 8) to left/right paws.
-pub fn paw_for_x11_keycode(keycode: u32, fallback_flip: &AtomicBool) -> TapKind {
-    let evdev = keycode.saturating_sub(8);
-    match evdev {
+/// The paw nearest to a key, or `None` for keys in the middle.
+fn paw_for_key(keycode: u32) -> Option<Paw> {
+    // X11 keycodes are the ones of the kernel plus 8.
+    match keycode.saturating_sub(8) {
         // Esc, 1..=5, Tab, Q..=T, LCtrl, A..=G, Grave, LShift, Z..=B, LAlt, Caps, F1..=F6, LSuper
-        1 | 2..=6 | 15..=20 | 29..=34 | 41..=42 | 44..=48 | 56 | 58..=64 | 125 => TapKind::LeftPaw,
+        1 | 2..=6 | 15..=20 | 29..=34 | 41..=42 | 44..=48 | 56 | 58..=64 | 125 => Some(Paw::Left),
         // 6..=0, Backspace, Y..=P, Enter, H..=L, N..=M, RShift, RAlt, F7..=F12, Nav/Arrows/Numpad
-        7..=14 | 21..=28 | 35..=40 | 43 | 49..=55 | 65..=111 | 126 => TapKind::RightPaw,
-        // Space (57) and neutral keys alternate
-        _ => {
-            if fallback_flip.fetch_xor(true, Ordering::Relaxed) {
-                TapKind::LeftPaw
-            } else {
-                TapKind::RightPaw
-            }
-        }
+        7..=14 | 21..=28 | 35..=40 | 43 | 49..=55 | 65..=111 | 126 => Some(Paw::Right),
+        _ => None,
     }
 }
 
 struct HookShared {
-    clock: Instant,
-    keys: AtomicU32,
-    clicks: AtomicU32,
-    scroll_ticks: AtomicU32,
-    mouse_distance_px: AtomicU32,
-    cursor_x: AtomicI32,
-    cursor_y: AtomicI32,
-    rclick_seq: AtomicU32,
-    rclick_x: AtomicI32,
-    rclick_y: AtomicI32,
-    paw_flip: AtomicBool,
-    last_tap_ms: AtomicU64,
+    input: SharedInput,
     running: AtomicBool,
-    tap_tx: SyncSender<TapKind>,
+    ctrl: AtomicBool,
+    left_button: AtomicBool,
 }
 
-impl HookShared {
-    fn now_ms(&self) -> u64 {
-        self.clock.elapsed().as_millis() as u64
+/// Compares the state of the keyboard and the pointer with the last one. This needs no
+/// permission, unlike reading the input devices.
+struct Poller {
+    dpy: *mut xlib::Display,
+    root: xlib::Window,
+    keys: [u8; 32],
+    tracker: KeyTracker,
+    /// The buttons that were down. `None` until the pointer was seen once.
+    buttons: Option<u32>,
+}
+
+impl Poller {
+    fn open() -> Option<Self> {
+        // SAFETY: only this value uses the connection, and it closes it when dropped.
+        let (dpy, root) = unsafe {
+            let dpy = xlib::XOpenDisplay(ptr::null());
+            if dpy.is_null() {
+                return None;
+            }
+            (dpy, xlib::XDefaultRootWindow(dpy))
+        };
+        let mut poller = Self {
+            dpy,
+            root,
+            keys: [0; 32],
+            tracker: KeyTracker::new(),
+            buttons: None,
+        };
+        poller.keys = poller.pressed_keys();
+        Some(poller)
     }
 
-    fn try_emit_tap(&self, kind: TapKind, now_ms: u64) {
-        let prev = self.last_tap_ms.load(Ordering::Relaxed);
-        if now_ms.saturating_sub(prev) >= TAP_THROTTLE_MS {
-            self.last_tap_ms.store(now_ms, Ordering::Relaxed);
-            let _ = self.tap_tx.try_send(kind);
+    /// One bit for each keycode.
+    fn pressed_keys(&self) -> [u8; 32] {
+        let mut keys = [0_u8; 32];
+        // SAFETY: the connection is open, and Xlib fills exactly 32 bytes.
+        unsafe { xlib::XQueryKeymap(self.dpy, keys.as_mut_ptr().cast()) };
+        keys
+    }
+
+    fn poll_keys(&mut self, input: &SharedInput) {
+        let now = input.now_ms();
+        let keys = self.pressed_keys();
+        let before = std::mem::replace(&mut self.keys, keys);
+        for code in 0..256_usize {
+            let is_down = |keys: &[u8; 32]| keys[code / 8] >> (code % 8) & 1 != 0;
+            let key = code as u32;
+            match (is_down(&before), is_down(&keys)) {
+                (false, true) => {
+                    if let Some(tap) = self.tracker.press(key, paw_for_key(key), now) {
+                        input.key_pressed(tap);
+                    }
+                }
+                (true, false) => {
+                    if let Some(lift) = self.tracker.release(key, now) {
+                        input.key_released(lift);
+                    }
+                }
+                _ => {}
+            }
         }
+    }
+
+    fn poll_pointer(&mut self, shared: &HookShared) {
+        let (mut root, mut child) = (0, 0);
+        let (mut x, mut y, mut window_x, mut window_y, mut mask) = (0, 0, 0, 0, 0);
+        // SAFETY: the connection is open, and all pointers are to live locals.
+        let is_on_screen = unsafe {
+            xlib::XQueryPointer(
+                self.dpy,
+                self.root,
+                &mut root,
+                &mut child,
+                &mut x,
+                &mut y,
+                &mut window_x,
+                &mut window_y,
+                &mut mask,
+            )
+        };
+        if is_on_screen == 0 {
+            return;
+        }
+        let is_down = |button| mask & button != 0;
+        shared
+            .left_button
+            .store(is_down(xlib::Button1Mask), Ordering::Relaxed);
+        shared
+            .ctrl
+            .store(is_down(xlib::ControlMask), Ordering::Relaxed);
+        let input = &shared.input;
+        let Some(before) = self.buttons.replace(mask) else {
+            input.start_at((x, y));
+            return;
+        };
+        input.moved_to((x, y));
+        let is_pressed = |buttons| mask & !before & buttons != 0;
+        if is_pressed(xlib::Button1Mask) {
+            input.clicked();
+        }
+        if is_pressed(xlib::Button3Mask) {
+            input.right_clicked((x, y));
+        }
+        if is_pressed(xlib::Button4Mask | xlib::Button5Mask) {
+            input.scrolled();
+        }
+    }
+}
+
+impl Drop for Poller {
+    fn drop(&mut self) {
+        // SAFETY: nothing uses the connection after this.
+        unsafe { xlib::XCloseDisplay(self.dpy) };
     }
 }
 
 pub struct LinuxInputHook {
     shared: Arc<HookShared>,
-    join_handle: Mutex<Option<JoinHandle<()>>>,
+    thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl LinuxInputHook {
-    pub fn acknowledge(&self) {}
-
-    pub fn start(tap_tx: SyncSender<TapKind>) -> Self {
+    pub fn start(taps: SyncSender<TapKind>) -> Self {
         let shared = Arc::new(HookShared {
-            clock: Instant::now(),
-            keys: AtomicU32::new(0),
-            clicks: AtomicU32::new(0),
-            scroll_ticks: AtomicU32::new(0),
-            mouse_distance_px: AtomicU32::new(0),
-            cursor_x: AtomicI32::new(0),
-            cursor_y: AtomicI32::new(0),
-            rclick_seq: AtomicU32::new(0),
-            rclick_x: AtomicI32::new(0),
-            rclick_y: AtomicI32::new(0),
-            paw_flip: AtomicBool::new(true),
-            last_tap_ms: AtomicU64::new(0),
+            input: SharedInput::new(taps, (0, 0)),
             running: AtomicBool::new(true),
-            tap_tx,
+            ctrl: AtomicBool::new(false),
+            left_button: AtomicBool::new(false),
         });
-
-        let bg = shared.clone();
-        let handle = thread::Builder::new()
-            .name("linux-bongo-input-hook".to_string())
-            .spawn(move || unsafe {
-                let dpy = xlib::XOpenDisplay(ptr::null());
-                if dpy.is_null() {
-                    eprintln!("MeowDesk: X11 display unavailable; global input reactions disabled.");
+        let for_thread = shared.clone();
+        let thread = thread::Builder::new()
+            .name("x11-input".to_string())
+            .spawn(move || {
+                let Some(mut poller) = Poller::open() else {
+                    eprintln!("MeowDesk: there is no X11, so the cats cannot react to input.");
                     return;
+                };
+                while for_thread.running.load(Ordering::Relaxed) {
+                    poller.poll_keys(&for_thread.input);
+                    poller.poll_pointer(&for_thread);
+                    thread::sleep(POLL_EVERY);
                 }
-                let root = xlib::XDefaultRootWindow(dpy);
-                let mut prev_keys = [0i8; 32];
-                xlib::XQueryKeymap(dpy, prev_keys.as_mut_ptr());
-                let mut prev_mask: u32 = 0;
-                let mut prev_x: i32 = 0;
-                let mut prev_y: i32 = 0;
-                let mut first_ptr = true;
-                let mut filter = KeyRepeatFilter::new();
-
-                while bg.running.load(Ordering::Relaxed) {
-                    let now_ms = bg.now_ms();
-
-                    // Poll keyboard state diff via XQueryKeymap (no elevated permissions needed).
-                    let mut cur_keys = [0i8; 32];
-                    xlib::XQueryKeymap(dpy, cur_keys.as_mut_ptr());
-                    for byte_idx in 0..32 {
-                        let diff = (cur_keys[byte_idx] ^ prev_keys[byte_idx]) as u8;
-                        if diff == 0 {
-                            continue;
-                        }
-                        for bit in 0..8 {
-                            if (diff & (1 << bit)) != 0 {
-                                let code = (byte_idx * 8 + bit) as u32;
-                                let down = ((cur_keys[byte_idx] as u8) & (1 << bit)) != 0;
-                                if down {
-                                    if filter.on_key_down(code, now_ms) {
-                                        bg.keys.fetch_add(1, Ordering::Relaxed);
-                                        let tap = paw_for_x11_keycode(code, &bg.paw_flip);
-                                        filter.record_paw(code, matches!(tap, TapKind::RightPaw));
-                                        bg.try_emit_tap(tap, now_ms);
-                                    }
-                                } else if let Some(up_kind) = filter.on_key_up(code, now_ms) {
-                                    let _ = bg.tap_tx.try_send(up_kind);
-                                }
-                            }
-                        }
-                    }
-                    prev_keys = cur_keys;
-
-                    // Poll pointer position & mouse buttons via XQueryPointer.
-                    let mut rwin: xlib::Window = 0;
-                    let mut cwin: xlib::Window = 0;
-                    let mut rx: i32 = 0;
-                    let mut ry: i32 = 0;
-                    let mut wx: i32 = 0;
-                    let mut wy: i32 = 0;
-                    let mut mask: u32 = 0;
-                    if xlib::XQueryPointer(
-                        dpy, root, &mut rwin, &mut cwin, &mut rx, &mut ry, &mut wx, &mut wy,
-                        &mut mask,
-                    ) != 0
-                    {
-                        bg.cursor_x.store(rx, Ordering::Relaxed);
-                        bg.cursor_y.store(ry, Ordering::Relaxed);
-                        if !first_ptr {
-                            let step = (rx.saturating_sub(prev_x).unsigned_abs()
-                                + ry.saturating_sub(prev_y).unsigned_abs())
-                            .min(800);
-                            if step > 0 {
-                                bg.mouse_distance_px.fetch_add(step, Ordering::Relaxed);
-                            }
-                            let pressed = mask & !prev_mask;
-                            if (pressed & xlib::Button1Mask) != 0 {
-                                bg.clicks.fetch_add(1, Ordering::Relaxed);
-                                bg.try_emit_tap(TapKind::MouseClick, now_ms);
-                            }
-                            if (pressed & xlib::Button3Mask) != 0 {
-                                bg.clicks.fetch_add(1, Ordering::Relaxed);
-                                bg.rclick_x.store(rx, Ordering::Relaxed);
-                                bg.rclick_y.store(ry, Ordering::Relaxed);
-                                bg.rclick_seq.fetch_add(1, Ordering::Release);
-                                bg.try_emit_tap(TapKind::MouseClick, now_ms);
-                            }
-                            if (pressed & (xlib::Button4Mask | xlib::Button5Mask)) != 0 {
-                                bg.scroll_ticks.fetch_add(1, Ordering::Relaxed);
-                                bg.try_emit_tap(TapKind::Scroll, now_ms);
-                            }
-                        }
-                        first_ptr = false;
-                        prev_x = rx;
-                        prev_y = ry;
-                        prev_mask = mask;
-                    }
-
-                    thread::sleep(Duration::from_millis(16));
-                }
-
-                xlib::XCloseDisplay(dpy);
             })
-            .expect("failed to spawn Linux X11 input hook thread");
-
+            .expect("failed to start the input thread");
         Self {
             shared,
-            join_handle: Mutex::new(Some(handle)),
+            thread: Mutex::new(Some(thread)),
         }
     }
 
-    pub fn last_right_click(&self) -> (u32, i32, i32) {
-        let seq = self.shared.rclick_seq.load(Ordering::Acquire);
-        (
-            seq,
-            self.shared.rclick_x.load(Ordering::Relaxed),
-            self.shared.rclick_y.load(Ordering::Relaxed),
-        )
+    /// The window thread polls by itself here, so there is nothing to wake.
+    pub fn acknowledge(&self) {}
+
+    pub fn left_button_held(&self) -> bool {
+        self.shared.left_button.load(Ordering::Relaxed)
+    }
+
+    pub fn ctrl_held(&self) -> bool {
+        self.shared.ctrl.load(Ordering::Relaxed)
+    }
+
+    pub fn cursor_pos(&self) -> (i32, i32) {
+        to_logical(self.shared.input.cursor())
+    }
+
+    pub fn drain_delta(&self) -> InputDelta {
+        self.shared.input.drain_delta()
+    }
+
+    pub fn last_right_click(&self) -> (u32, (i32, i32)) {
+        let (count, at) = self.shared.input.last_right_click();
+        (count, to_logical(at))
     }
 
     pub fn shutdown(&self) {
         self.shared.running.store(false, Ordering::Release);
-        if let Ok(mut guard) = self.join_handle.lock() {
+        if let Ok(mut guard) = self.thread.lock() {
             if let Some(h) = guard.take() {
                 let _ = h.join();
             }
@@ -417,23 +488,5 @@ impl LinuxInputHook {
 impl Drop for LinuxInputHook {
     fn drop(&mut self) {
         self.shutdown();
-    }
-}
-
-impl InputSensor for LinuxInputHook {
-    fn drain_delta(&self) -> InputDelta {
-        InputDelta {
-            keys: self.shared.keys.swap(0, Ordering::Relaxed),
-            clicks: self.shared.clicks.swap(0, Ordering::Relaxed),
-            scroll_ticks: self.shared.scroll_ticks.swap(0, Ordering::Relaxed),
-            mouse_distance_px: self.shared.mouse_distance_px.swap(0, Ordering::Relaxed),
-        }
-    }
-
-    fn cursor_pos(&self) -> (i32, i32) {
-        (
-            self.shared.cursor_x.load(Ordering::Relaxed),
-            self.shared.cursor_y.load(Ordering::Relaxed),
-        )
     }
 }

@@ -1,4 +1,6 @@
-use std::collections::BTreeMap;
+//! Keeps the profile, the statistics and the positions as JSON files in one folder.
+
+use std::collections::{btree_map::Entry, BTreeMap};
 use std::fs::{self, File, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -10,6 +12,7 @@ use serde::Serialize;
 use crate::domain::types::{DailyStats, ProfileState};
 
 const PROFILE_FILENAME: &str = "profile_v1.json";
+const MAX_BACKUPS: u32 = 9;
 
 #[derive(Clone, Debug)]
 pub struct AtomicJsonStore {
@@ -37,6 +40,17 @@ fn write_json_atomic<T: Serialize>(target: &Path, value: &T) -> std::io::Result<
     Ok(())
 }
 
+/// Where to move a broken file. Earlier backups stay, until there are too many.
+fn backup_path(target: &Path) -> PathBuf {
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let first = target.with_file_name(format!("{name}.corrupt.bak"));
+    let numbered = (2..=MAX_BACKUPS).map(|n| format!("{name}.corrupt-{n}.bak"));
+    std::iter::once(first)
+        .chain(numbered.map(|name| target.with_file_name(name)))
+        .find(|path| !path.exists())
+        .unwrap_or_else(|| target.with_file_name(format!("{name}.corrupt-{MAX_BACKUPS}.bak")))
+}
+
 enum LoadOutcome<T> {
     Loaded(T),
     NotFound,
@@ -53,14 +67,7 @@ fn read_json_classified<T: DeserializeOwned>(target: &Path) -> LoadOutcome<T> {
     match serde_json::from_slice::<T>(&raw) {
         Ok(parsed) => LoadOutcome::Loaded(parsed),
         Err(_) => {
-            let backup_name = format!(
-                "{}.corrupt.bak",
-                target
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("data.json")
-            );
-            let backup = target.with_file_name(backup_name);
+            let backup = backup_path(target);
             // Without a backup the next save would destroy the only copy, so report it instead.
             match fs::rename(target, &backup).or_else(|_| fs::copy(target, &backup).map(|_| ())) {
                 Ok(()) => LoadOutcome::CorruptRecovered,
@@ -94,10 +101,6 @@ impl AtomicJsonStore {
     pub fn new(base_dir: PathBuf) -> std::io::Result<Self> {
         fs::create_dir_all(&base_dir)?;
         Ok(Self { base_dir })
-    }
-
-    pub fn base_dir(&self) -> &Path {
-        &self.base_dir
     }
 
     /// Claims this data directory for one running app. Keep the file alive while running.
@@ -136,17 +139,6 @@ impl AtomicJsonStore {
     fn monthly_stats_path(&self, date: &str) -> PathBuf {
         let month = month_key_for_date(date);
         self.base_dir.join(format!("stats_{month}.json"))
-    }
-
-    pub fn cat_position(&self) -> Option<(i32, i32)> {
-        match read_json_classified(&self.base_dir.join("cat_position.json")) {
-            LoadOutcome::Loaded(pos) => Some(pos),
-            _ => None,
-        }
-    }
-
-    pub fn save_cat_position(&self, pos: (i32, i32)) -> std::io::Result<()> {
-        write_json_atomic(&self.base_dir.join("cat_position.json"), &pos)
     }
 
     pub fn load_or_default_profile(&self) -> std::io::Result<ProfileState> {
@@ -193,6 +185,44 @@ impl AtomicJsonStore {
         Some(next)
     }
 
+    /// The `count` days before `today`, oldest first. Days without data are empty.
+    /// `unsaved` holds newer copies of days that could not be written yet.
+    /// A locked file is an error, because empty days would look like real ones.
+    pub fn days_before(
+        &self,
+        today: &str,
+        count: u64,
+        unsaved: &[DailyStats],
+    ) -> std::io::Result<Vec<DailyStats>> {
+        let today: chrono::NaiveDate = today
+            .parse()
+            .map_err(|e| std::io::Error::new(ErrorKind::InvalidInput, e))?;
+        let mut months: BTreeMap<String, BTreeMap<String, DailyStats>> = BTreeMap::new();
+        let mut days = Vec::new();
+        for back in (1..=count).rev() {
+            let Some(day) = today.checked_sub_days(chrono::Days::new(back)) else {
+                continue;
+            };
+            let date = day.format("%Y-%m-%d").to_string();
+            if let Some(newer) = unsaved.iter().find(|d| d.date == date) {
+                days.push(newer.clone());
+                continue;
+            }
+            let month = match months.entry(month_key_for_date(&date).to_string()) {
+                Entry::Occupied(loaded) => loaded.into_mut(),
+                Entry::Vacant(slot) => slot.insert(
+                    match read_json_classified(&self.monthly_stats_path(&date)) {
+                        LoadOutcome::Loaded(month) => month,
+                        LoadOutcome::NotFound | LoadOutcome::CorruptRecovered => BTreeMap::new(),
+                        LoadOutcome::TransientIoError(e) => return Err(e),
+                    },
+                ),
+            };
+            days.push(month.remove(&date).unwrap_or_else(|| DailyStats::new(date)));
+        }
+        Ok(days)
+    }
+
     /// Tries both files even if one fails, then reports the first error.
     pub fn save_all(&self, profile: &ProfileState, today: &DailyStats) -> std::io::Result<()> {
         let saved = self.save_profile_atomic(profile);
@@ -215,6 +245,7 @@ impl AtomicJsonStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::{catalog::DeskTheme, types::TypingSound};
 
     #[test]
     fn round_trips_profile_and_monthly_partitioned_daily_stats() {
@@ -240,30 +271,85 @@ mod tests {
         d_jan.keys = 310;
         store.save_day_stats_atomic(&d_jan).unwrap();
 
-        assert_eq!(store.load_or_default_today("2026-12-27").unwrap().keys, 1420);
+        assert_eq!(
+            store.load_or_default_today("2026-12-27").unwrap().keys,
+            1420
+        );
         assert_eq!(store.load_or_default_today("2026-12-28").unwrap().keys, 880);
         assert_eq!(store.load_or_default_today("2027-01-01").unwrap().keys, 310);
     }
 
     #[test]
-    fn restores_position_and_hat_and_accepts_old_saves() {
+    fn restores_settings_and_accepts_old_saves() {
         let tmp = tempfile::tempdir().unwrap();
         let store = AtomicJsonStore::new(tmp.path().to_path_buf()).unwrap();
         let mut old = serde_json::to_value(ProfileState::default()).unwrap();
-        old["settings"].as_object_mut().unwrap().remove("hat");
-        old["settings"]
-            .as_object_mut()
-            .unwrap()
-            .remove("followCursor");
+        let settings = old["settings"].as_object_mut().unwrap();
+        for newer in ["followCursor", "hideInFullscreen"] {
+            settings.remove(newer).unwrap();
+        }
+        settings.insert("hat".into(), "frog".into());
+        settings.insert("prop".into(), serde_json::Value::Null);
+        settings.insert("deskSkin".into(), "pink".into());
         old["level"] = 8.into();
         let mut profile: ProfileState = serde_json::from_value(old).unwrap();
-        assert_eq!(profile.settings.hat, None);
+        let old_outfit = std::mem::take(&mut profile.settings.old_outfit);
+        assert_eq!(old_outfit.hat.as_deref(), Some("frog"));
+        assert_eq!(profile.settings.desk_skin, Some(DeskTheme::Pink));
         assert!(profile.settings.follow_cursor);
+        assert!(profile.settings.hide_in_fullscreen);
         profile.settings.follow_cursor = false;
-        profile.settings.hat = Some("frog".into());
+        profile
+            .settings
+            .cat_outfits
+            .insert("popcat".into(), old_outfit);
         store.save_profile_atomic(&profile).unwrap();
-        store.save_cat_position((-860, 310)).unwrap();
-        assert_eq!(store.cat_position(), Some((-860, 310)));
+        assert_eq!(store.load_or_default_profile().unwrap(), profile);
+    }
+
+    #[test]
+    fn old_saves_keep_their_choice_of_sound() {
+        for enabled in [false, true] {
+            let mut old = serde_json::to_value(ProfileState::default()).unwrap();
+            let settings = old["settings"].as_object_mut().unwrap();
+            for new in ["catSounds", "typingSound", "volume"] {
+                settings.remove(new).unwrap();
+            }
+            settings.insert("soundEnabled".into(), enabled.into());
+            let settings = serde_json::from_value::<ProfileState>(old)
+                .unwrap()
+                .settings;
+            assert_eq!(settings.hears_cats(), enabled);
+            let typing = if enabled {
+                TypingSound::Creamy
+            } else {
+                TypingSound::Off
+            };
+            assert_eq!(settings.heard_typing(), typing);
+        }
+    }
+
+    #[test]
+    fn choices_of_a_newer_version_do_not_break_the_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = AtomicJsonStore::new(tmp.path().to_path_buf()).unwrap();
+        let mut profile = ProfileState {
+            level: 12,
+            ..ProfileState::default()
+        };
+        profile.settings.scale = 1.5;
+        let mut newer = serde_json::to_value(&profile).unwrap();
+        for choice in [
+            "typingSound",
+            "volume",
+            "corner",
+            "smartFocusConsent",
+            "deskSkin",
+        ] {
+            newer["settings"][choice] = "fromTheFuture".into();
+        }
+        let path = tmp.path().join("profile_v1.json");
+        std::fs::write(path, newer.to_string()).unwrap();
         assert_eq!(store.load_or_default_profile().unwrap(), profile);
     }
 
@@ -279,6 +365,12 @@ mod tests {
         assert_eq!(recovered.level, 1);
         assert_eq!(recovered.unlocked_memes, vec!["bongo_classic".to_string()]);
         assert!(tmp.path().join("profile_v1.json.corrupt.bak").exists());
+
+        // A second broken file does not replace the first backup.
+        std::fs::write(&profile_path, b"again").unwrap();
+        store.load_or_default_profile().unwrap();
+        let second = tmp.path().join("profile_v1.json.corrupt-2.bak");
+        assert_eq!(std::fs::read(second).unwrap(), b"again");
     }
 
     #[test]
@@ -308,7 +400,11 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = AtomicJsonStore::new(tmp.path().to_path_buf()).unwrap();
         assert!(store.load_positions().unwrap().is_empty());
-        std::fs::write(tmp.path().join("positions.json"), br#"{"popcat":[-860,310]}"#).unwrap();
+        std::fs::write(
+            tmp.path().join("positions.json"),
+            br#"{"popcat":[-860,310]}"#,
+        )
+        .unwrap();
         let mut positions = store.load_positions().unwrap();
         assert_eq!(positions["popcat"], (-860, 310));
         positions.insert("catjam".into(), (2000, 5));
@@ -329,13 +425,43 @@ mod tests {
         store.save_day_stats_atomic(&day).unwrap();
         let mut next = DailyStats::new("2026-12-29");
         next.keys = 7;
-        assert!(store.change_day(&next, "2026-12-29", &mut unsaved).is_none());
+        assert!(store
+            .change_day(&next, "2026-12-29", &mut unsaved)
+            .is_none());
         // Back to a saved day, then forward to one that is still only queued.
         let back = store.change_day(&next, "2026-12-28", &mut unsaved).unwrap();
         assert_eq!(back.keys, 5000);
         let again = store.change_day(&back, "2026-12-29", &mut unsaved).unwrap();
         assert_eq!(again.keys, 7);
         assert_eq!(unsaved, vec![day]);
+    }
+
+    #[test]
+    fn past_days_cross_months_and_prefer_unsaved_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = AtomicJsonStore::new(tmp.path().to_path_buf()).unwrap();
+        for (date, keys) in [("2026-12-30", 30), ("2027-01-01", 1), ("2027-01-02", 2)] {
+            let mut day = DailyStats::new(date);
+            day.keys = keys;
+            store.save_day_stats_atomic(&day).unwrap();
+        }
+        let mut newer = DailyStats::new("2027-01-01");
+        newer.keys = 11;
+        let days = store.days_before("2027-01-02", 6, &[newer]).unwrap();
+        let got: Vec<_> = days.iter().map(|d| (d.date.as_str(), d.keys)).collect();
+        assert_eq!(
+            got,
+            [
+                ("2026-12-27", 0),
+                ("2026-12-28", 0),
+                ("2026-12-29", 0),
+                ("2026-12-30", 30),
+                ("2026-12-31", 0),
+                ("2027-01-01", 11),
+            ]
+        );
+        std::fs::create_dir(tmp.path().join("stats_2026-11.json")).unwrap();
+        assert!(store.days_before("2026-12-01", 6, &[]).is_err());
     }
 
     #[test]
@@ -355,8 +481,10 @@ mod tests {
         let store = AtomicJsonStore::new(tmp.path().to_path_buf()).unwrap();
         let profile = tmp.path().join("profile_v1.json");
         std::fs::write(&profile, b"{broken").unwrap();
-        // A non-empty directory at the backup path makes both rename and copy fail.
-        std::fs::create_dir_all(tmp.path().join("profile_v1.json.corrupt.bak/x")).unwrap();
+        // Folders with something in them at every backup path make both rename and copy fail.
+        for _ in 0..MAX_BACKUPS {
+            std::fs::create_dir_all(backup_path(&profile).join("x")).unwrap();
+        }
         assert!(store.load_or_default_profile().is_err());
         assert_eq!(std::fs::read(&profile).unwrap(), b"{broken");
     }

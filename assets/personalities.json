@@ -1,217 +1,97 @@
 {
   "gentle": {
-    "id": "gentle",
-    "label": "Gentle",
-    "blinkIntervalMs": [
-      10000,
-      18000
-    ],
+    "blinkIntervalMs": [10000, 18000],
     "blinkDurationMs": 130,
-    "slowBlinkChance": 0,
     "slowBlinkDurationMs": 740,
-    "earTwitchIntervalMs": [
-      28000,
-      45000
-    ],
+    "earTwitchIntervalMs": [28000, 45000],
     "earTwitchDurationMs": 300,
-    "tailSwayIntervalMs": [
-      28000,
-      45000
-    ],
+    "tailSwayIntervalMs": [28000, 45000],
     "tailSwayDurationMs": 1800,
-    "blepChance": 0,
-    "blepDurationMs": 0,
-    "yawnIntervalMs": [
-      100000,
-      150000
-    ],
+    "yawnIntervalMs": [100000, 150000],
     "yawnDurationMs": 1700,
     "sleepAfterMs": 60000,
     "drowsyBeforeSleepMs": 7000,
     "mouthHoldMs": 375,
-    "gazeDelayMs": 120,
-    "gazeThreshold": 4,
-    "defaultEyeStyle": "normal",
     "petSwipesRequired": 3,
     "tailShyCooldownMs": 6500
   },
   "goofy": {
-    "id": "goofy",
-    "label": "Goofy",
-    "blinkIntervalMs": [
-      10000,
-      17000
-    ],
+    "blinkIntervalMs": [10000, 17000],
     "blinkDurationMs": 130,
-    "slowBlinkChance": 0,
     "slowBlinkDurationMs": 660,
-    "earTwitchIntervalMs": [
-      25000,
-      40000
-    ],
+    "earTwitchIntervalMs": [25000, 40000],
     "earTwitchDurationMs": 280,
-    "tailSwayIntervalMs": [
-      25000,
-      42000
-    ],
+    "tailSwayIntervalMs": [25000, 42000],
     "tailSwayDurationMs": 1700,
-    "blepChance": 0.3,
-    "blepDurationMs": 2400,
-    "yawnIntervalMs": [
-      95000,
-      145000
-    ],
+    "yawnIntervalMs": [95000, 145000],
     "yawnDurationMs": 1650,
     "sleepAfterMs": 60000,
     "drowsyBeforeSleepMs": 7000,
     "mouthHoldMs": 460,
-    "gazeDelayMs": 110,
-    "gazeThreshold": 4,
-    "defaultEyeStyle": "normal",
     "petSwipesRequired": 3,
     "tailShyCooldownMs": 5000
   },
   "aloof": {
-    "id": "aloof",
-    "label": "Aloof",
-    "blinkIntervalMs": [
-      12000,
-      20000
-    ],
+    "blinkIntervalMs": [12000, 20000],
     "blinkDurationMs": 140,
-    "slowBlinkChance": 0,
     "slowBlinkDurationMs": 800,
-    "earTwitchIntervalMs": [
-      32000,
-      50000
-    ],
+    "earTwitchIntervalMs": [32000, 50000],
     "earTwitchDurationMs": 320,
-    "tailSwayIntervalMs": [
-      30000,
-      48000
-    ],
+    "tailSwayIntervalMs": [30000, 48000],
     "tailSwayDurationMs": 2000,
-    "blepChance": 0,
-    "blepDurationMs": 0,
-    "yawnIntervalMs": [
-      110000,
-      160000
-    ],
+    "yawnIntervalMs": [110000, 160000],
     "yawnDurationMs": 1800,
     "sleepAfterMs": 60000,
     "drowsyBeforeSleepMs": 7000,
     "mouthHoldMs": 320,
-    "gazeDelayMs": 180,
-    "gazeThreshold": 6,
-    "defaultEyeStyle": "halfLid",
     "petSwipesRequired": 4,
     "tailShyCooldownMs": 8000
   },
   "curious": {
-    "id": "curious",
-    "label": "Curious",
-    "blinkIntervalMs": [
-      10000,
-      16000
-    ],
+    "blinkIntervalMs": [10000, 16000],
     "blinkDurationMs": 125,
-    "slowBlinkChance": 0,
     "slowBlinkDurationMs": 640,
-    "earTwitchIntervalMs": [
-      22000,
-      36000
-    ],
+    "earTwitchIntervalMs": [22000, 36000],
     "earTwitchDurationMs": 260,
-    "tailSwayIntervalMs": [
-      26000,
-      42000
-    ],
+    "tailSwayIntervalMs": [26000, 42000],
     "tailSwayDurationMs": 1700,
-    "blepChance": 0,
-    "blepDurationMs": 0,
-    "yawnIntervalMs": [
-      110000,
-      160000
-    ],
+    "yawnIntervalMs": [110000, 160000],
     "yawnDurationMs": 1550,
     "sleepAfterMs": 65000,
     "drowsyBeforeSleepMs": 7000,
     "mouthHoldMs": 375,
-    "gazeDelayMs": 90,
-    "gazeThreshold": 3,
-    "defaultEyeStyle": "normal",
     "petSwipesRequired": 3,
     "tailShyCooldownMs": 5500
   },
   "playful": {
-    "id": "playful",
-    "label": "Playful",
-    "blinkIntervalMs": [
-      10000,
-      17000
-    ],
+    "blinkIntervalMs": [10000, 17000],
     "blinkDurationMs": 130,
-    "slowBlinkChance": 0,
     "slowBlinkDurationMs": 650,
-    "earTwitchIntervalMs": [
-      25000,
-      40000
-    ],
+    "earTwitchIntervalMs": [25000, 40000],
     "earTwitchDurationMs": 270,
-    "tailSwayIntervalMs": [
-      20000,
-      34000
-    ],
+    "tailSwayIntervalMs": [20000, 34000],
     "tailSwayDurationMs": 1650,
-    "blepChance": 0,
-    "blepDurationMs": 0,
-    "yawnIntervalMs": [
-      100000,
-      150000
-    ],
+    "yawnIntervalMs": [100000, 150000],
     "yawnDurationMs": 1600,
     "sleepAfterMs": 60000,
     "drowsyBeforeSleepMs": 7000,
     "mouthHoldMs": 400,
-    "gazeDelayMs": 105,
-    "gazeThreshold": 4,
-    "defaultEyeStyle": "normal",
     "petSwipesRequired": 3,
     "tailShyCooldownMs": 4000
   },
   "lazy": {
-    "id": "lazy",
-    "label": "Lazy",
-    "blinkIntervalMs": [
-      12000,
-      20000
-    ],
+    "blinkIntervalMs": [12000, 20000],
     "blinkDurationMs": 145,
-    "slowBlinkChance": 0,
     "slowBlinkDurationMs": 840,
-    "earTwitchIntervalMs": [
-      32000,
-      50000
-    ],
+    "earTwitchIntervalMs": [32000, 50000],
     "earTwitchDurationMs": 340,
-    "tailSwayIntervalMs": [
-      32000,
-      50000
-    ],
+    "tailSwayIntervalMs": [32000, 50000],
     "tailSwayDurationMs": 2100,
-    "blepChance": 0,
-    "blepDurationMs": 0,
-    "yawnIntervalMs": [
-      80000,
-      120000
-    ],
+    "yawnIntervalMs": [80000, 120000],
     "yawnDurationMs": 1900,
     "sleepAfterMs": 45000,
     "drowsyBeforeSleepMs": 7000,
     "mouthHoldMs": 400,
-    "gazeDelayMs": 160,
-    "gazeThreshold": 5,
-    "defaultEyeStyle": "normal",
     "petSwipesRequired": 3,
     "tailShyCooldownMs": 7500
   }

@@ -4,7 +4,8 @@
 <path fill="#ffffff" opacity="1" transform=" translate(88 94) translate(-88 -94)" d="M58.2 52A1.7 1.7 0 0 1 54.8 52A1.7 1.7 0 0 1 58.2 52"/>
 <path fill="#201e26" opacity="1" transform=" translate(88 94) translate(-88 -94)" d="M123.2 54A5.2 5.2 0 0 1 112.8 54A5.2 5.2 0 0 1 123.2 54"/>
 <path fill="#ffffff" opacity="1" transform=" translate(88 94) translate(-88 -94)" d="M118.2 52A1.7 1.7 0 0 1 114.8 52A1.7 1.7 0 0 1 118.2 52"/>
-<path fill="#fffef9" opacity="1" transform=" translate(88 94) translate(-88 -94)" d="M49 48 H67 V53.5 Q58 55.5 49 53.5 Z"/>
+<path fill="#4a4650" opacity="1" transform=" translate(88 94) translate(-88 -94)" d="M49 48 H67 V53.5 Q58 55.5 49 53.5 Z"/>
 <path fill="#fffef9" opacity="1" transform=" translate(88 94) translate(-88 -94)" d="M109 48 H127 V53.5 Q118 55.5 109 53.5 Z"/>
-<path fill="none" stroke="#201e26" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform=" translate(88 94) translate(-88 -94)" d="M50 53.5 Q58 55.5 66 53.5 M110 53.5 Q118 55.5 126 53.5"/>
+<path fill="none" stroke="#fffdf9" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform=" translate(88 94) translate(-88 -94)" d="M50 53.5 Q58 55.5 66 53.5"/>
+<path fill="none" stroke="#201e26" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" opacity="1" transform=" translate(88 94) translate(-88 -94)" d="M110 53.5 Q118 55.5 126 53.5"/>
 </svg>

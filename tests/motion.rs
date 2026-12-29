@@ -1,20 +1,35 @@
 use meodesk::{
-    domain::{catalog::cats, types::CatMood},
+    art::{Face, ART_H, ART_W},
+    domain::{
+        catalog::cats,
+        types::{CatMoments, CatMood},
+    },
     motion::{Controls, Motion, View},
     platform::{Rect, TapKind},
 };
 fn view() -> View {
     View {
-        rect: Rect::new(0, 0, 222, 124),
         drag: false,
         buddy: 0,
         follow: false,
         mood: CatMood::ChillVibing,
     }
 }
+fn tap_named(name: &str) -> TapKind {
+    match name {
+        "leftPaw" => TapKind::LeftPaw,
+        "rightPaw" => TapKind::RightPaw,
+        "leftPawUp" => TapKind::LeftPawUp,
+        "rightPawUp" => TapKind::RightPawUp,
+        "mouseClick" => TapKind::MouseClick,
+        "scroll" => TapKind::Scroll,
+        other => panic!("unknown tap {other}"),
+    }
+}
+
 #[test]
 fn replay_canvas_input() {
-    // Generated from CompanionStore -> MiniDeskStage -> CatCanvasRenderer at 16ms steps.
+    // Recorded from the first version of this app, in steps of 16 ms.
     let rows: Vec<Vec<serde_json::Value>> =
         serde_json::from_str(include_str!("canvas.json")).unwrap();
     let mut c = Controls::default();
@@ -24,7 +39,7 @@ fn replay_canvas_input() {
         match row[1].as_str().unwrap() {
             "" => {}
             "move" => c.pointer((1000, 0), Rect::new(0, 0, 1000, 600), now),
-            _ => c.event(serde_json::from_value(row[1].clone()).unwrap(), now),
+            tap => c.event(tap_named(tap), now),
         }
         c.settle(now);
         let a = m.step(&c, now, 0.016, view());
@@ -114,14 +129,22 @@ fn counts_petting_and_nap_transitions_once_per_session() {
     assert!(p1.petting);
     let p2 = m.step(&c, 370, 0.016, view());
     assert!(p2.petting);
-    assert_eq!(m.take_events(), (1, 0, 0));
+    let once = CatMoments {
+        pets: 1,
+        ..Default::default()
+    };
+    assert_eq!(m.take_moments(), once);
 
     // Jump far forward in idle time so the cat falls asleep.
     let s1 = m.step(&c, 600_000, 0.016, view());
     assert!(s1.asleep);
     let s2 = m.step(&c, 600_020, 0.016, view());
     assert!(s2.asleep);
-    assert_eq!(m.take_events(), (0, 1, 0));
+    let once = CatMoments {
+        naps: 1,
+        ..Default::default()
+    };
+    assert_eq!(m.take_moments(), once);
 
     // Dropping fish lands on the right ground; grabbing opens mouth wide with squinting happy eyes;
     // dragging into the mouth feeds the cat and increments treat count.
@@ -129,14 +152,18 @@ fn counts_petting_and_nap_transitions_once_per_session() {
     let landed = m.step(&c, 600_700, 0.05, view());
     assert!(landed.fish_visible);
     assert!(landed.fish_x > 160.0);
-    assert!(m.try_grab_fish(landed.fish_x / 222.0, landed.fish_y / 124.0));
+    assert!(m.try_grab_fish(landed.fish_x / ART_W, landed.fish_y / ART_H));
     let holding = m.step(&c, 600_800, 0.05, view());
     assert!(holding.mouth > 0.5);
-    assert_eq!(holding.face, "grin");
-    assert!(m.move_fish(114.0 / 222.0, 76.0 / 124.0, 600_900));
+    assert_eq!(holding.face, Face::Grin);
+    assert!(m.move_fish(114.0 / ART_W, 76.0 / ART_H, 600_900));
     let chomped = m.step(&c, 600_950, 0.05, view());
     assert!(chomped.eating);
-    assert_eq!(m.take_events(), (0, 0, 1));
+    let once = CatMoments {
+        treats: 1,
+        ..Default::default()
+    };
+    assert_eq!(m.take_moments(), once);
 }
 
 #[test]

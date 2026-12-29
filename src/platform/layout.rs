@@ -41,7 +41,17 @@ pub fn panel_origin(cat: Rect, area: Rect, width: i32, height: i32, others: &[Re
         .unwrap_or((area.left, area.top))
 }
 
-// Send only small, rounded eye offsets to the webview, never desktop coordinates.
+/// Centers the break reminder above a cat, inside the usable area.
+pub fn nudge_origin(cat: Rect, area: Rect, width: i32, height: i32) -> (i32, i32) {
+    let x = (cat.left + cat.right - width) / 2;
+    let y = cat.top - height - 8;
+    (
+        x.clamp(area.left + 8, (area.right - width - 8).max(area.left + 8)),
+        y.clamp(area.top + 8, (area.bottom - height - 8).max(area.top + 8)),
+    )
+}
+
+/// How far the eyes of a cat move to look at the cursor.
 pub fn eye_offset(cursor: (i32, i32), cat: Rect) -> (i8, i8) {
     let dx = (cursor.0 - (cat.left + cat.right) / 2) as f64;
     let dy = (cursor.1 - (cat.top + cat.bottom) / 2) as f64;

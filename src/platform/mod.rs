@@ -1,104 +1,80 @@
-pub mod focus_rules;
-pub mod input_filter;
+//! Everything that needs the operating system, except the windows themselves.
+
+mod focus_rules;
+mod input;
 pub mod layout;
 
 #[cfg(target_os = "windows")]
-pub mod win32_focus;
+mod win32_autostart;
 #[cfg(target_os = "windows")]
-pub mod win32_input;
+mod win32_focus;
 #[cfg(target_os = "windows")]
-pub mod win32_window;
+mod win32_input;
+#[cfg(target_os = "windows")]
+mod win32_window;
 
 #[cfg(target_os = "macos")]
-pub mod macos;
+mod macos;
 
 #[cfg(target_os = "linux")]
-pub mod linux;
+mod linux;
 
 #[cfg(target_os = "windows")]
-pub use win32_focus::sample_foreground_app;
-#[cfg(target_os = "windows")]
-pub use win32_input::Win32InputHook as PlatformInputHook;
-#[cfg(target_os = "windows")]
-pub use win32_window::{query_primary_work_area, work_area_near};
+pub use {
+    win32_autostart::set_auto_start,
+    win32_focus::sample_foreground_app,
+    win32_input::Win32InputHook as PlatformInputHook,
+    win32_window::{
+        pictures_dir, query_primary_work_area, reveal_file, work_area_near, FullscreenWatch,
+    },
+};
 
 #[cfg(target_os = "macos")]
 pub use macos::{
-    query_primary_work_area, sample_foreground_app, set_auto_start,
-    MacInputHook as PlatformInputHook,
+    pictures_dir, query_primary_work_area, reveal_file, sample_foreground_app, set_auto_start,
+    FullscreenWatch, MacInputHook as PlatformInputHook,
 };
 
 #[cfg(target_os = "linux")]
 pub use linux::{
-    query_primary_work_area, sample_foreground_app, set_auto_start,
-    LinuxInputHook as PlatformInputHook,
+    pictures_dir, query_primary_work_area, reveal_file, sample_foreground_app, set_auto_start,
+    FullscreenWatch, LinuxInputHook as PlatformInputHook,
 };
 
-use std::io;
-use std::path::PathBuf;
+use std::{io, path::PathBuf};
 
-/// Returns the platform-appropriate persistent data directory for MeowDesk profiles and stats.
+/// Where profiles and stats are kept. The folder names keep the older "MeoDesk" spelling,
+/// because existing users have their saves there.
 pub fn data_dir() -> io::Result<PathBuf> {
-    #[cfg(target_os = "windows")]
-    {
-        Ok(
-            PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or(io::ErrorKind::NotFound)?)
-                .join("MeoDeskNative"),
-        )
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Ok(
-            PathBuf::from(std::env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?)
-                .join("Library/Application Support/MeoDesk"),
-        )
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
-            return Ok(PathBuf::from(xdg).join("meodesk"));
-        }
-        Ok(
-            PathBuf::from(std::env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?)
-                .join(".local/share/meodesk"),
-        )
-    }
-}
-
-#[cfg(target_os = "windows")]
-pub fn set_auto_start(enabled: bool) {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    const VALUE_NAME: &str = "MeoDeskNative";
-
-    if enabled {
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let cmd = format!("\"{}\"", exe.to_string_lossy());
-        let _ = Command::new("reg")
-            .args([
-                "add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &cmd, "/f",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
+    let base = |variable| {
+        std::env::var_os(variable)
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, format!("{variable} is not set"))
+            })
+    };
+    if cfg!(target_os = "windows") {
+        Ok(base("LOCALAPPDATA")?.join("MeoDeskNative"))
+    } else if cfg!(target_os = "macos") {
+        Ok(base("HOME")?.join("Library/Application Support/MeoDesk"))
+    } else if let Ok(data) = base("XDG_DATA_HOME") {
+        Ok(data.join("meodesk"))
     } else {
-        let _ = Command::new("reg")
-            .args(["delete", RUN_KEY, "/v", VALUE_NAME, "/f"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
+        Ok(base("HOME")?.join(".local/share/meodesk"))
     }
 }
 
-use serde::{Deserialize, Serialize};
+/// Deletes a file. It is fine when there is none.
+#[cfg(not(target_os = "windows"))]
+fn remove_if_present(path: &std::path::Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
 
-use crate::domain::types::{InputDelta, SmartFocusConsent, WorkCategory};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// Something the user did that moves a paw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TapKind {
     LeftPaw,
     RightPaw,
@@ -126,20 +102,20 @@ impl Rect {
         }
     }
 
+    /// Position inside this rectangle, from 0 at the left and top to 1 at the right and bottom.
+    pub fn relative(&self, x: i32, y: i32) -> (f32, f32) {
+        (
+            (x - self.left) as f32 / (self.right - self.left).max(1) as f32,
+            (y - self.top) as f32 / (self.bottom - self.top).max(1) as f32,
+        )
+    }
+
+    /// Whether the middle of this rectangle lies inside `area`.
+    pub fn is_centered_in(&self, area: &Rect) -> bool {
+        area.contains((self.left + self.right) / 2, (self.top + self.bottom) / 2)
+    }
+
     pub fn contains(&self, x: i32, y: i32) -> bool {
         x >= self.left && x < self.right && y >= self.top && y < self.bottom
     }
-}
-
-pub trait InputSensor: Send + Sync {
-    fn drain_delta(&self) -> InputDelta;
-    fn cursor_pos(&self) -> (i32, i32);
-}
-
-pub trait FocusSensor: Send + Sync {
-    fn sample_category(
-        &self,
-        consent: SmartFocusConsent,
-        browser_keyword_nudge: bool,
-    ) -> Option<WorkCategory>;
 }

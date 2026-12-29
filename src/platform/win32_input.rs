@@ -1,80 +1,106 @@
-use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
+use std::time::Duration;
+use std::{
+    mem::{size_of, size_of_val, zeroed},
+    ptr::{null, null_mut},
+};
 
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Input::{
+    GetRawInputBuffer,
+    KeyboardAndMouse::{GetAsyncKeyState, VK_CONTROL},
+    RegisterRawInputDevices, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK,
+    RIM_TYPEMOUSE,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetCursorPos, GetMessageW, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, MSLLHOOKSTRUCT,
-    WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEHWHEEL,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
+    GetSystemMetrics, MsgWaitForMultipleObjectsEx, PeekMessageW, PostThreadMessageW,
+    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HWND_MESSAGE, KBDLLHOOKSTRUCT, MSG,
+    PM_NOREMOVE, PM_REMOVE, QS_POSTMESSAGE, QS_RAWINPUT, QS_SENDMESSAGE, RI_MOUSE_HWHEEL,
+    RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_WHEEL, SM_SWAPBUTTON,
+    WH_KEYBOARD_LL, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
+use super::input::{KeyTracker, Paw, SharedInput};
+use super::TapKind;
 use crate::domain::types::InputDelta;
-pub use crate::platform::input_filter::KeyRepeatFilter;
-use crate::platform::{InputSensor, TapKind};
-
-const TAP_THROTTLE_MS: u64 = 33; // max ~30 Hz IPC tap stream
 
 struct HookShared {
+    input: SharedInput,
     ui_thread: u32,
     waiting: AtomicBool,
-    clock: Instant,
-    keys: AtomicU32,
-    clicks: AtomicU32,
-    scroll_ticks: AtomicU32,
-    mouse_distance_px: AtomicU32,
-    cursor_x: AtomicI32,
-    cursor_y: AtomicI32,
-    prev_x: AtomicI32,
-    prev_y: AtomicI32,
-    rclick_seq: AtomicU32,
-    rclick_x: AtomicI32,
-    rclick_y: AtomicI32,
-    paw_flip: AtomicBool,
-    last_tap_ms: AtomicU64,
-    tap_tx: SyncSender<TapKind>,
 }
 
 impl HookShared {
     // Coalesce input while the window thread is already awake.
     fn notify_ui(&self) {
         if !self.waiting.swap(true, Ordering::AcqRel)
+            // SAFETY: no preconditions. It fails when the thread is gone.
             && unsafe { PostThreadMessageW(self.ui_thread, 0, 0, 0) } == 0
         {
-            self.waiting.store(false, Ordering::Release)
+            self.waiting.store(false, Ordering::Release);
         }
     }
 
-    fn now_ms(&self) -> u64 {
-        self.clock.elapsed().as_millis() as u64
+    /// The real cursor position, or the last known one while the desktop is locked.
+    fn cursor(&self) -> (i32, i32) {
+        if let Some(at) = cursor_now() {
+            self.input.set_cursor(at);
+        }
+        self.input.cursor()
     }
 
-    fn try_emit_tap(&self, kind: TapKind, now_ms: u64) {
-        let prev = self.last_tap_ms.load(Ordering::Relaxed);
-        if now_ms.saturating_sub(prev) >= TAP_THROTTLE_MS {
-            self.last_tap_ms.store(now_ms, Ordering::Relaxed);
-            let _ = self.tap_tx.try_send(kind);
+    /// Adds the distance since the last batch and wakes the window thread.
+    fn mouse_moved(&self) {
+        if self.input.moved_to(self.cursor()) {
+            self.notify_ui();
+        }
+    }
+
+    fn mouse_buttons(&self, flags: u32) {
+        // Raw input names the physical buttons, so apply the left-handed setting here.
+        let (mut left, mut right) = (RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN);
+        // SAFETY: no preconditions.
+        if flags & (left | right) != 0 && unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 {
+            std::mem::swap(&mut left, &mut right);
+        }
+        let mut is_new = false;
+        if flags & left != 0 {
+            is_new |= self.input.clicked();
+        }
+        if flags & right != 0 {
+            self.input.right_clicked(self.cursor());
+            is_new = true;
+        }
+        if flags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL) != 0 {
+            is_new |= self.input.scrolled();
+        }
+        if is_new {
             self.notify_ui();
         }
     }
 }
 
+fn cursor_now() -> Option<(i32, i32)> {
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: `at` is a live local.
+    (unsafe { GetCursorPos(&mut at) } != 0).then_some((at.x, at.y))
+}
+
 static HOOK_SHARED: OnceLock<Arc<HookShared>> = OnceLock::new();
 
 thread_local! {
-    static LOCAL_REPEAT_FILTER: Cell<KeyRepeatFilter> = const { Cell::new(KeyRepeatFilter::new()) };
+    static KEYS: RefCell<KeyTracker> = const { RefCell::new(KeyTracker::new()) };
 }
 
-/// Maps physical keyboard zones so pressing a left-hand key taps only the left paw
-/// and pressing a right-hand key taps only the right paw.
-pub fn paw_for_vk(vk_code: u32, fallback_flip: &AtomicBool) -> TapKind {
-    match vk_code {
-        // Left-hand alpha, numbers, modifiers, and function keys
+/// The paw nearest to a key, or `None` for keys in the middle.
+fn paw_for_key(virtual_key: u32) -> Option<Paw> {
+    match virtual_key {
         0x51 | 0x57 | 0x45 | 0x52 | 0x54 // Q W E R T
         | 0x41 | 0x53 | 0x44 | 0x46 | 0x47 // A S D F G
         | 0x5A | 0x58 | 0x43 | 0x56 | 0x42 // Z X C V B
@@ -83,9 +109,8 @@ pub fn paw_for_vk(vk_code: u32, fallback_flip: &AtomicBool) -> TapKind {
         | 0x09 | 0x14 | 0x1B // Tab, CapsLock, Esc
         | 0xA0 | 0xA2 | 0xA4 | 0x5B // LShift, LCtrl, LAlt, LWin
         | 0x70..=0x75 // F1..F6
-        => TapKind::LeftPaw,
+        => Some(Paw::Left),
 
-        // Right-hand alpha, numbers, navigation, editing, and numpad
         0x59 | 0x55 | 0x49 | 0x4F | 0x50 // Y U I O P
         | 0x48 | 0x4A | 0x4B | 0x4C // H J K L
         | 0x4E | 0x4D // N M
@@ -96,56 +121,29 @@ pub fn paw_for_vk(vk_code: u32, fallback_flip: &AtomicBool) -> TapKind {
         | 0xA1 | 0xA3 | 0xA5 | 0x5C // RShift, RCtrl, RAlt, RWin
         | 0x76..=0x7B // F7..F12
         | 0xBA..=0xBF | 0xDB..=0xDF // Punctuation
-        => TapKind::RightPaw,
+        => Some(Paw::Right),
 
-        // Space and other neutral keys alternate cleanly
-        _ => {
-            let left = fallback_flip.fetch_xor(true, Ordering::Relaxed);
-            if left {
-                TapKind::LeftPaw
-            } else {
-                TapKind::RightPaw
-            }
-        }
+        _ => None,
     }
 }
 
 unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 && lparam != 0 {
         if let Some(shared) = HOOK_SHARED.get() {
-            let kb = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-            let now_ms = shared.now_ms();
-            let msg = wparam as u32;
-            match msg {
+            // SAFETY: Windows passes a valid key event when the code is not negative.
+            let key = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) }.vkCode;
+            let now = shared.input.now_ms();
+            match wparam as u32 {
                 WM_KEYDOWN | WM_SYSKEYDOWN => {
-                    let is_fresh = LOCAL_REPEAT_FILTER.with(|cell| {
-                        let mut f = cell.get();
-                        let fresh = f.on_key_down(kb.vkCode, now_ms);
-                        cell.set(f);
-                        fresh
-                    });
-                    if is_fresh {
-                        shared.keys.fetch_add(1, Ordering::Relaxed);
-                        let tap = paw_for_vk(kb.vkCode, &shared.paw_flip);
-                        let is_right = matches!(tap, TapKind::RightPaw);
-                        LOCAL_REPEAT_FILTER.with(|cell| {
-                            let mut f = cell.get();
-                            f.record_paw(kb.vkCode, is_right);
-                            cell.set(f);
-                        });
-                        shared.try_emit_tap(tap, now_ms);
+                    let press = |keys: &mut KeyTracker| keys.press(key, paw_for_key(key), now);
+                    if let Some(tap) = KEYS.with_borrow_mut(press) {
+                        shared.input.key_pressed(tap);
+                        shared.notify_ui();
                     }
                 }
                 WM_KEYUP | WM_SYSKEYUP => {
-                    let release_tap = LOCAL_REPEAT_FILTER.with(|cell| {
-                        let mut f = cell.get();
-                        let released = f.on_key_up(kb.vkCode, now_ms);
-                        cell.set(f);
-                        released
-                    });
-                    if let Some(up_kind) = release_tap {
-                        // Never throttle key-up releases so held paws always lift cleanly.
-                        let _ = shared.tap_tx.try_send(up_kind);
+                    if let Some(lift) = KEYS.with_borrow_mut(|keys| keys.release(key, now)) {
+                        shared.input.key_released(lift);
                         shared.notify_ui();
                     }
                 }
@@ -153,157 +151,189 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
             }
         }
     }
-    unsafe { CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam) }
+    // SAFETY: these are the arguments that Windows gave to this hook.
+    unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
 }
 
-unsafe extern "system" fn mouse_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && lparam != 0 {
-        if let Some(shared) = HOOK_SHARED.get() {
-            let ms = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
-            let x = ms.pt.x;
-            let y = ms.pt.y;
-            shared.cursor_x.store(x, Ordering::Relaxed);
-            shared.cursor_y.store(y, Ordering::Relaxed);
+/// How long mouse events may gather before they are read together.
+const MOUSE_BATCH: Duration = Duration::from_millis(8);
 
-            shared.notify_ui();
-            let msg = wparam as u32;
-            match msg {
-                WM_MOUSEMOVE => {
-                    let px = shared.prev_x.swap(x, Ordering::Relaxed);
-                    let py = shared.prev_y.swap(y, Ordering::Relaxed);
-                    let step = (x.saturating_sub(px).unsigned_abs()
-                        + y.saturating_sub(py).unsigned_abs())
-                    .min(800);
-                    if step > 0 {
-                        shared.mouse_distance_px.fetch_add(step, Ordering::Relaxed);
-                    }
+/// A quit message can arrive just before the wait and go unnoticed, so look again after this.
+const QUIT_CHECK_MS: u32 = 1000;
+
+/// Reads mouse input in batches. A low-level mouse hook would make Windows wait for this app
+/// on every single move, which is up to 8000 times a second with a gaming mouse.
+///
+/// # Safety
+/// The calling thread must not use other windows, because all their messages are handled here.
+unsafe fn run_mouse_thread(shared: &HookShared) {
+    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    let h = CreateWindowExW(
+        0,
+        class.as_ptr(),
+        null(),
+        0,
+        0,
+        0,
+        0,
+        0,
+        HWND_MESSAGE,
+        null_mut(),
+        null_mut(),
+        null(),
+    );
+    let mouse = RAWINPUTDEVICE {
+        usUsagePage: 1, // Generic desktop controls
+        usUsage: 2,     // Mouse
+        dwFlags: RIDEV_INPUTSINK,
+        hwndTarget: h,
+    };
+    if h.is_null() || RegisterRawInputDevices(&mouse, 1, size_of::<RAWINPUTDEVICE>() as u32) == 0 {
+        return;
+    }
+    // Holds u64 so every entry has the alignment that Windows requires.
+    let mut buffer = [0_u64; 1024];
+    loop {
+        // Wait for new input only. With MWMO_INPUTAVAILABLE this returned at once, again and
+        // again, before the first mouse move, which kept a whole CPU core busy.
+        let wake = QS_RAWINPUT | QS_POSTMESSAGE | QS_SENDMESSAGE;
+        MsgWaitForMultipleObjectsEx(0, null(), QUIT_CHECK_MS, wake, 0);
+        // Leave WM_INPUT in the queue, because removing it would drop its data.
+        let mut msg: MSG = zeroed();
+        while PeekMessageW(&mut msg, null_mut(), 0, WM_INPUT - 1, PM_REMOVE) != 0
+            || PeekMessageW(&mut msg, null_mut(), WM_INPUT + 1, u32::MAX, PM_REMOVE) != 0
+        {
+            if msg.message == WM_QUIT {
+                DestroyWindow(h);
+                return;
+            }
+            DispatchMessageW(&msg);
+        }
+        loop {
+            let mut size = size_of_val(&buffer) as u32;
+            let count = GetRawInputBuffer(
+                buffer.as_mut_ptr().cast(),
+                &mut size,
+                size_of::<RAWINPUTHEADER>() as u32,
+            );
+            if count == 0 || count == u32::MAX {
+                break;
+            }
+            // Windows wrote `count` entries, each of the size given in its header.
+            let mut entry = buffer.as_ptr().cast::<RAWINPUT>();
+            for _ in 0..count {
+                let head = &(*entry).header;
+                if head.dwType == RIM_TYPEMOUSE {
+                    let state = (*entry).data.mouse.Anonymous.Anonymous;
+                    shared.mouse_buttons(state.usButtonFlags as u32);
                 }
-                WM_LBUTTONDOWN => {
-                    shared.clicks.fetch_add(1, Ordering::Relaxed);
-                    shared.try_emit_tap(TapKind::MouseClick, shared.now_ms());
-                }
-                WM_RBUTTONDOWN => {
-                    shared.clicks.fetch_add(1, Ordering::Relaxed);
-                    shared.rclick_x.store(x, Ordering::Relaxed);
-                    shared.rclick_y.store(y, Ordering::Relaxed);
-                    shared.rclick_seq.fetch_add(1, Ordering::Release);
-                    shared.try_emit_tap(TapKind::MouseClick, shared.now_ms());
-                }
-                WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-                    shared.scroll_ticks.fetch_add(1, Ordering::Relaxed);
-                    shared.try_emit_tap(TapKind::Scroll, shared.now_ms());
-                }
-                _ => {}
+                // The next entry starts at the following pointer-sized boundary.
+                let step = (head.dwSize as usize).next_multiple_of(size_of::<usize>());
+                entry = entry.byte_add(step);
             }
         }
+        shared.mouse_moved();
+        thread::sleep(MOUSE_BATCH);
     }
-    unsafe { CallNextHookEx(core::ptr::null_mut(), code, wparam, lparam) }
 }
 
 pub struct Win32InputHook {
     shared: Arc<HookShared>,
-    hook_thread_id: Arc<AtomicU32>,
-    join_handle: Mutex<Option<JoinHandle<()>>>,
+    /// The keyboard hook thread and the mouse thread. They are separate so that
+    /// gathering mouse input never delays a key press.
+    threads: Mutex<Vec<(u32, JoinHandle<()>)>>,
+}
+
+/// Starts a thread and waits until its id is known, so it can be told to quit.
+fn spawn_input_thread(name: &str, run: impl FnOnce() + Send + 'static) -> (u32, JoinHandle<()>) {
+    let (ready, started) = std::sync::mpsc::sync_channel(1);
+    let handle = thread::Builder::new()
+        .name(name.to_string())
+        .spawn(move || {
+            // Create the message queue first, or an early quit message would be lost.
+            // SAFETY: zero is valid for a message, and `msg` is a live local.
+            let id = unsafe {
+                let mut msg: MSG = zeroed();
+                PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
+                GetCurrentThreadId()
+            };
+            let _ = ready.send(id);
+            run();
+        })
+        .expect("failed to spawn a Win32 input thread");
+    (
+        started.recv().expect("the input thread stopped early"),
+        handle,
+    )
 }
 
 impl Win32InputHook {
-    pub fn acknowledge(&self) {
-        self.shared.waiting.store(false, Ordering::Release);
-    }
-    pub fn start(tap_tx: SyncSender<TapKind>) -> Self {
-        let mut init_pt = POINT { x: 0, y: 0 };
-        unsafe {
-            GetCursorPos(&mut init_pt);
-        }
-
+    pub fn start(taps: SyncSender<TapKind>) -> Self {
         let shared = HOOK_SHARED
             .get_or_init(|| {
                 Arc::new(HookShared {
-                    clock: Instant::now(),
-                    keys: AtomicU32::new(0),
-                    clicks: AtomicU32::new(0),
-                    scroll_ticks: AtomicU32::new(0),
-                    mouse_distance_px: AtomicU32::new(0),
+                    input: SharedInput::new(taps, cursor_now().unwrap_or_default()),
+                    // SAFETY: no preconditions.
                     ui_thread: unsafe { GetCurrentThreadId() },
                     waiting: AtomicBool::new(false),
-                    cursor_x: AtomicI32::new(init_pt.x),
-                    cursor_y: AtomicI32::new(init_pt.y),
-                    prev_x: AtomicI32::new(init_pt.x),
-                    prev_y: AtomicI32::new(init_pt.y),
-                    rclick_seq: AtomicU32::new(0),
-                    rclick_x: AtomicI32::new(0),
-                    rclick_y: AtomicI32::new(0),
-                    paw_flip: AtomicBool::new(true),
-                    last_tap_ms: AtomicU64::new(0),
-                    tap_tx,
                 })
             })
             .clone();
 
-        let hook_thread_id = Arc::new(AtomicU32::new(0));
-        let tid_clone = hook_thread_id.clone();
-        let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<u32>(1);
-
-        let handle = thread::Builder::new()
-            .name("win32-bongo-input-hook".to_string())
-            .spawn(move || unsafe {
-                let tid = GetCurrentThreadId();
-                tid_clone.store(tid, Ordering::Release);
-                let _ = ready_tx.send(tid);
-
-                let kb_hook = SetWindowsHookExW(
-                    WH_KEYBOARD_LL,
-                    Some(keyboard_hook_proc),
-                    core::ptr::null_mut(),
-                    0,
-                );
-                let ms_hook =
-                    SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), core::ptr::null_mut(), 0);
-
-                let mut msg: MSG = core::mem::zeroed();
-                while GetMessageW(&mut msg, core::ptr::null_mut(), 0, 0) > 0 {
-                    TranslateMessage(&msg);
-                    DispatchMessageW(&msg);
-                }
-
-                if !kb_hook.is_null() {
-                    UnhookWindowsHookEx(kb_hook);
-                }
-                if !ms_hook.is_null() {
-                    UnhookWindowsHookEx(ms_hook);
-                }
-            })
-            .expect("failed to spawn Win32 low-level input hook thread");
-
-        let _ = ready_rx.recv_timeout(std::time::Duration::from_millis(500));
+        // SAFETY: the hook is a static function, and this thread removes it before it ends.
+        let keyboard = spawn_input_thread("win32-keyboard-hook", || unsafe {
+            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), null_mut(), 0);
+            let mut msg: MSG = zeroed();
+            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            if !hook.is_null() {
+                UnhookWindowsHookEx(hook);
+            }
+        });
+        let for_mouse = shared.clone();
+        // SAFETY: the new thread has no other windows.
+        let mouse = spawn_input_thread("win32-mouse-input", move || unsafe {
+            run_mouse_thread(&for_mouse)
+        });
 
         Self {
             shared,
-            hook_thread_id,
-            join_handle: Mutex::new(Some(handle)),
+            threads: Mutex::new(vec![keyboard, mouse]),
         }
     }
 
-    pub fn last_right_click(&self) -> (u32, i32, i32) {
-        let seq = self.shared.rclick_seq.load(Ordering::Acquire);
-        (
-            seq,
-            self.shared.rclick_x.load(Ordering::Relaxed),
-            self.shared.rclick_y.load(Ordering::Relaxed),
-        )
+    pub fn ctrl_held(&self) -> bool {
+        // SAFETY: no preconditions.
+        unsafe { GetAsyncKeyState(VK_CONTROL as i32) < 0 }
+    }
+
+    /// Lets the next input wake the window thread again.
+    pub fn acknowledge(&self) {
+        self.shared.waiting.store(false, Ordering::Release);
+    }
+
+    pub fn cursor_pos(&self) -> (i32, i32) {
+        self.shared.cursor()
+    }
+
+    pub fn drain_delta(&self) -> InputDelta {
+        self.shared.input.drain_delta()
+    }
+
+    pub fn last_right_click(&self) -> (u32, (i32, i32)) {
+        self.shared.input.last_right_click()
     }
 
     pub fn shutdown(&self) {
-        let tid = self.hook_thread_id.swap(0, Ordering::AcqRel);
-        if tid != 0 {
-            unsafe {
-                PostThreadMessageW(tid, WM_QUIT, 0, 0);
-            }
-        }
-        if let Ok(mut guard) = self.join_handle.lock() {
-            if let Some(h) = guard.take() {
-                let _ = h.join();
-            }
+        let Ok(mut threads) = self.threads.lock() else {
+            return;
+        };
+        for (id, handle) in threads.drain(..) {
+            // SAFETY: no preconditions, and the thread runs until it is joined below.
+            unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0) };
+            let _ = handle.join();
         }
     }
 }
@@ -314,53 +344,15 @@ impl Drop for Win32InputHook {
     }
 }
 
-impl InputSensor for Win32InputHook {
-    fn drain_delta(&self) -> InputDelta {
-        InputDelta {
-            keys: self.shared.keys.swap(0, Ordering::Relaxed),
-            clicks: self.shared.clicks.swap(0, Ordering::Relaxed),
-            scroll_ticks: self.shared.scroll_ticks.swap(0, Ordering::Relaxed),
-            mouse_distance_px: self.shared.mouse_distance_px.swap(0, Ordering::Relaxed),
-        }
-    }
-
-    fn cursor_pos(&self) -> (i32, i32) {
-        (
-            self.shared.cursor_x.load(Ordering::Relaxed),
-            self.shared.cursor_y.load(Ordering::Relaxed),
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn suppresses_key_hold_repeats_and_auto_clears_after_2s_swallowed_keyup() {
-        let mut filter = KeyRepeatFilter::new();
-        assert!(filter.on_key_down(0x41, 100));
-        assert!(!filter.on_key_down(0x41, 130));
-        assert!(!filter.on_key_down(0x41, 160));
-        assert!(filter.on_key_down(0x42, 175));
-
-        filter.on_key_up(0x41, 200);
-        assert!(filter.on_key_down(0x41, 220));
-
-        assert!(
-            filter.on_key_down(0x41, 2_500),
-            "2s idle silence must clear stale key-down bit after swallowed WM_KEYUP"
-        );
-    }
-
-    #[test]
-    fn maps_left_and_right_keyboard_keys_to_single_matching_paw() {
-        let flip = AtomicBool::new(true);
-        assert_eq!(paw_for_vk(0x41, &flip), TapKind::LeftPaw); // A
-        assert_eq!(paw_for_vk(0x57, &flip), TapKind::LeftPaw); // W
-        assert_eq!(paw_for_vk(0x0D, &flip), TapKind::RightPaw); // Enter
-        assert_eq!(paw_for_vk(0x4C, &flip), TapKind::RightPaw); // L
-        assert_eq!(paw_for_vk(0x20, &flip), TapKind::LeftPaw);
-        assert_eq!(paw_for_vk(0x20, &flip), TapKind::RightPaw);
+    fn each_side_of_the_keyboard_has_its_paw() {
+        let (a, w, enter, l, space) = (0x41, 0x57, 0x0D, 0x4C, 0x20);
+        assert_eq!([a, w].map(paw_for_key), [Some(Paw::Left); 2]);
+        assert_eq!([enter, l].map(paw_for_key), [Some(Paw::Right); 2]);
+        assert_eq!(paw_for_key(space), None);
     }
 }

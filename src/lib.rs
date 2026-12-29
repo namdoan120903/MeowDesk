@@ -1,6 +1,9 @@
 pub mod art;
+pub mod breaks;
 pub mod domain;
+pub mod meow;
 pub mod motion;
+pub mod peek;
 pub mod platform;
 pub mod storage;
-pub mod ui_panel;
+pub mod ui;

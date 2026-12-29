@@ -191,7 +191,6 @@ dependencies = [
  "iana-time-zone",
  "js-sys",
  "num-traits",
- "serde",
  "wasm-bindgen",
  "windows-link 0.2.1",
 ]
@@ -1179,7 +1178,7 @@ dependencies = [
 
 [[package]]
 name = "meodesk"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "core-graphics",
@@ -1188,7 +1187,6 @@ dependencies = [
  "gif",
  "gtk",
  "objc2",
- "objc2-app-kit",
  "objc2-foundation",
  "resvg",
  "serde",

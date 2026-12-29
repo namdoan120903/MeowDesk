@@ -22,8 +22,10 @@
 
 - **Reacts to everything you do** — taps the paw that matches the side of the keyboard you use, slides its tiny mouse with your cursor, purrs with hearts when you pet its head, and naps with `zZ` when you go AFK.
 - **Up to 4 cats at once** — mix & match 9 cats, 34 accessories, and 4 desk themes.
-- **Treats and stats** — feed them fish, and see your keys, clicks, pets, and naps for the day.
-- **Light** — a ~2 MB app using about 5 MB of its own memory (~15 MB in total with system libraries) and close to 0% CPU when idle. Measured on Windows.
+- **Stays out of your way** — steps aside for full-screen games and videos, and turns see-through when you point at a cat and hold **Ctrl**.
+- **Treats and stats** — feed them fish, see your keys, clicks, pets, and naps for the day or the last 7 days, and save a picture of your week to share.
+- **Gentle sounds** — each cat has its own real meow when you pet or feed it. Five real mechanical keyboard sounds, from a deep thock to a sharp click, are there for typing, off until you choose one.
+- **Light** — a ~3 MB app using about 5 MB of its own memory (~15 MB in total with system libraries) and close to 0% CPU when idle. Measured on Windows.
 
 <p align="center">
   <img src="docs/panel.png" alt="MeowDesk settings panel" width="320" />
@@ -48,7 +50,7 @@ Get the latest version from [**Releases**](https://github.com/namdoan120903/Meow
 | **Windows x64** | `MeowDesk-Windows-x64.exe` |
 | **macOS (Apple Silicon)** | `MeowDesk-macOS-arm64.tar.gz` |
 | **macOS (Intel)** | `MeowDesk-macOS-x64.tar.gz` |
-| **Ubuntu x64** | `MeowDesk-Ubuntu-x64.tar.gz` |
+| **Ubuntu x64** (22.04 or newer) | `MeowDesk-Ubuntu-x64.tar.gz` |
 
 ### First launch
 
@@ -68,7 +70,7 @@ Allow it in **System Settings → Privacy & Security → Input Monitoring** (and
 **Ubuntu** — extract the file, then run:
 
 ```bash
-sudo apt install -y libayatana-appindicator3-1   # tray icon
+sudo apt install -y libayatana-appindicator3-1   # needed for the tray icon
 ./meodesk
 ```
 
@@ -76,7 +78,7 @@ The cats read input through X11. On a Wayland session they may not react to typi
 
 ### Controls
 
-**Right-click** a cat for settings · **Drag** to move it · **Tray icon** to hide the cats, turn on click-through, or quit.
+**Right-click** a cat for settings · **Drag** to move it · **Hold Ctrl** over it to see and click what is behind · **Tray icon** to hide the cats, turn on click-through, or quit.
 
 ---
 
@@ -86,6 +88,7 @@ The cats need to notice key presses, so here is exactly what happens:
 
 - **Your typing is never recorded.** MeowDesk uses each key press to pick a paw, then only adds one to a counter. It does not save which keys you pressed.
 - **Nothing leaves your computer.** There is no account, no telemetry, and no network code.
+- **Full-screen hiding checks the size, state, and type of the front window.** It never reads app names or window titles.
 - **App activity is off by default.** If you turn it on, MeowDesk also saves the names of the apps you use and for how long.
 
 Settings and daily counts are plain JSON files that you can read or delete:
@@ -100,6 +103,8 @@ Settings and daily counts are plain JSON files that you can read or delete:
 
 ## 🛠️ Build & Run
 
+You need [Rust](https://rustup.rs) 1.92 or newer.
+
 ```bash
 # Windows / macOS
 cargo run --release --locked
@@ -113,6 +118,6 @@ cargo run --release --locked
 
 ## 📄 License
 
-[MIT](LICENSE). The bundled [Fredoka](https://github.com/hafontia/Fredoka-One) font uses the [SIL Open Font License](assets/fonts/OFL.txt).
+[MIT](LICENSE). The bundled [Fredoka](https://github.com/hafontia/Fredoka-One) font uses the [SIL Open Font License](assets/fonts/OFL.txt). The cat and keyboard recordings are public domain ([credits](assets/sounds/CREDITS.md)).
 
 Inspired by Bongo Cat.

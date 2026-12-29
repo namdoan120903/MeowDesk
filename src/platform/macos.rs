@@ -1,23 +1,22 @@
 use std::ffi::c_void;
+use std::io;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use core_graphics::display::CGDisplay;
 use core_graphics::event::{CGEvent, CGEventField, CGEventType, EventField};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
 
-use crate::domain::types::{InputDelta, SmartFocusConsent, WorkCategory};
-use crate::platform::focus_rules::{classify_process_and_title, friendly_app_name, is_browser_app};
-use crate::platform::input_filter::KeyRepeatFilter;
-use crate::platform::{FocusSensor, InputSensor, Rect, TapKind};
-
-const TAP_THROTTLE_MS: u64 = 33;
+use super::focus_rules::app_use;
+use super::input::{KeyTracker, Paw, SharedInput};
+use super::{Rect, TapKind};
+use crate::domain::types::{AppUse, InputDelta, SmartFocusConsent};
 
 pub fn query_primary_work_area() -> Option<Rect> {
     let bounds = CGDisplay::main().bounds();
@@ -33,19 +32,68 @@ pub fn query_primary_work_area() -> Option<Rect> {
     }
 }
 
-pub fn set_auto_start(enabled: bool) {
-    let Some(home) = std::env::var_os("HOME") else {
-        return;
-    };
+/// The user's Pictures folder.
+pub fn pictures_dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("HOME")?).join("Pictures"))
+}
+
+/// Shows a saved file in Finder.
+pub fn reveal_file(path: &std::path::Path) {
+    let _ = Command::new("open").arg("-R").arg(path).spawn();
+}
+
+/// Finds the screen that shows a full-screen app. It never reads names or titles.
+/// macOS reports only the app in front, so the cats return when another app gets focus.
+#[derive(Default)]
+pub struct FullscreenWatch;
+
+impl FullscreenWatch {
+    pub fn new() -> Self {
+        Self
+    }
+
+    /// Call this on the main thread.
+    pub fn poll(&mut self) -> Option<Rect> {
+        use objc2::{class, msg_send, runtime::AnyObject};
+        use objc2_foundation::NSRect;
+        // NSApplicationPresentationOptions: HideMenuBar for games, FullScreen for the rest.
+        const FULL_SCREEN: usize = 1 << 3 | 1 << 10;
+        // SAFETY: these are documented AppKit calls with matching types, on the main thread.
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let options: usize = msg_send![app, currentSystemPresentationOptions];
+            if options & FULL_SCREEN == 0 {
+                return None;
+            }
+            // The screen with keyboard focus. AppKit counts y upward from the primary screen.
+            let screen: *mut AnyObject = msg_send![class!(NSScreen), mainScreen];
+            if screen.is_null() {
+                return None;
+            }
+            let f: NSRect = msg_send![screen, frame];
+            let bottom = CGDisplay::main().bounds().size.height - f.origin.y;
+            Some(Rect::new(
+                f.origin.x as i32,
+                (bottom - f.size.height) as i32,
+                (f.origin.x + f.size.width) as i32,
+                bottom as i32,
+            ))
+        }
+    }
+}
+
+/// Chooses whether macOS starts the app when the user signs in.
+pub fn set_auto_start(enabled: bool) -> io::Result<()> {
+    let home = std::env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?;
     let dir = PathBuf::from(home).join("Library/LaunchAgents");
-    let plist = dir.join("com.meodesk.app.plist");
-    if enabled {
-        let Ok(exe) = std::env::current_exe() else {
-            return;
-        };
-        let _ = std::fs::create_dir_all(&dir);
-        let content = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
+    let agent = dir.join("com.meodesk.app.plist");
+    if !enabled {
+        return super::remove_if_present(&agent);
+    }
+    let exe = std::env::current_exe()?;
+    std::fs::create_dir_all(&dir)?;
+    let text = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -60,113 +108,44 @@ pub fn set_auto_start(enabled: bool) {
 </dict>
 </plist>
 "#,
-            exe.to_string_lossy()
-        );
-        let _ = std::fs::write(&plist, content);
-    } else {
-        let _ = std::fs::remove_file(&plist);
-    }
+        exe.display()
+    );
+    std::fs::write(agent, text)
 }
 
-pub fn sample_foreground_app(
-    consent: SmartFocusConsent,
-    browser_keyword_nudge: bool,
-) -> Option<(WorkCategory, Option<String>)> {
-    if consent != SmartFocusConsent::Granted {
-        return None;
-    }
-    let front = Command::new("lsappinfo").arg("front").output().ok()?;
-    if !front.status.success() {
-        return Some((WorkCategory::Neutral, None));
-    }
-    let asn = String::from_utf8_lossy(&front.stdout).trim().to_string();
-    if asn.is_empty() {
-        return Some((WorkCategory::Neutral, None));
-    }
-    let info = Command::new("lsappinfo")
-        .args(["info", "-only", "name", &asn])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&info.stdout);
-    let raw_name = text
-        .split('=')
-        .nth(1)
-        .map(|s| s.trim().trim_matches('"').to_string())
-        .unwrap_or_default();
-    if raw_name.is_empty() {
-        return Some((WorkCategory::Neutral, None));
-    }
-    let lower = raw_name.to_ascii_lowercase();
-    let app_name = friendly_app_name(&lower);
-    let category = if is_browser_app(&lower) && browser_keyword_nudge {
-        classify_process_and_title(&lower, None, true)
-    } else {
-        classify_process_and_title(&lower, None, false)
+/// The app that the user works in. Without consent it asks macOS nothing at all.
+pub fn sample_foreground_app(consent: SmartFocusConsent) -> Option<AppUse> {
+    (consent == SmartFocusConsent::Granted)
+        .then(|| app_use(&foreground_program().unwrap_or_default()))
+}
+
+fn foreground_program() -> Option<String> {
+    let ask = |args: &[&str]| {
+        let answer = Command::new("lsappinfo").args(args).output().ok()?;
+        let text = String::from_utf8_lossy(&answer.stdout).trim().to_string();
+        (answer.status.success() && !text.is_empty()).then_some(text)
     };
-    Some((category, app_name))
+    let id = ask(&["front"])?;
+    // The answer looks like "LSDisplayName"="Safari".
+    let info = ask(&["info", "-only", "name", &id])?;
+    let (_, name) = info.split_once('=')?;
+    Some(name.trim().trim_matches('"').to_string())
 }
 
-pub struct MacFocusSensor;
-
-impl FocusSensor for MacFocusSensor {
-    fn sample_category(
-        &self,
-        consent: SmartFocusConsent,
-        browser_keyword_nudge: bool,
-    ) -> Option<WorkCategory> {
-        sample_foreground_app(consent, browser_keyword_nudge).map(|(c, _)| c)
-    }
-}
-
-/// Maps macOS ANSI virtual keycodes (CGKeyCode) to left/right paws.
-pub fn paw_for_macos_keycode(keycode: u32, fallback_flip: &AtomicBool) -> TapKind {
+/// The paw nearest to a key, or `None` for keys in the middle.
+fn paw_for_key(keycode: u32) -> Option<Paw> {
     match keycode {
-        // Left-hand keys: A S D F H(4=H is right) G Z X C V B Q W E R T 1 2 3 4 5 ` Tab Esc Caps LShift LCtrl LOpt LCmd
-        0..=3 | 5..=15 | 17..=23 | 50 | 48 | 53 | 55 | 56 | 57 | 58 | 59 => TapKind::LeftPaw,
-        // Right-hand keys: Y U I O P H J K L N M 6 7 8 9 0 Return Backspace Arrows Punctuation
-        4 | 16 | 24..=47 | 51 | 54 | 60..=62 | 115..=126 => TapKind::RightPaw,
-        // Space (49) and neutral keys alternate
-        _ => {
-            if fallback_flip.fetch_xor(true, Ordering::Relaxed) {
-                TapKind::LeftPaw
-            } else {
-                TapKind::RightPaw
-            }
-        }
+        // A S D F G Z X C V B Q W E R T 1 2 3 4 5 ` Tab Esc Caps LShift LCtrl LOpt LCmd
+        0..=3 | 5..=15 | 17..=23 | 48 | 50 | 53 | 55..=59 => Some(Paw::Left),
+        // Y U I O P H J K L N M 6 7 8 9 0 Return Backspace Arrows Punctuation
+        4 | 16 | 24..=47 | 51 | 54 | 60..=62 | 115..=126 => Some(Paw::Right),
+        _ => None,
     }
 }
 
 struct HookShared {
-    clock: Instant,
-    keys: AtomicU32,
-    clicks: AtomicU32,
-    scroll_ticks: AtomicU32,
-    mouse_distance_px: AtomicU32,
-    cursor_x: AtomicI32,
-    cursor_y: AtomicI32,
-    prev_x: AtomicI32,
-    prev_y: AtomicI32,
-    rclick_seq: AtomicU32,
-    rclick_x: AtomicI32,
-    rclick_y: AtomicI32,
-    paw_flip: AtomicBool,
-    last_tap_ms: AtomicU64,
+    input: SharedInput,
     running: AtomicBool,
-    tap_tx: SyncSender<TapKind>,
-}
-
-impl HookShared {
-    fn now_ms(&self) -> u64 {
-        self.clock.elapsed().as_millis() as u64
-    }
-
-    fn try_emit_tap(&self, kind: TapKind, now_ms: u64) {
-        let prev = self.last_tap_ms.load(Ordering::Relaxed);
-        if now_ms.saturating_sub(prev) >= TAP_THROTTLE_MS {
-            self.last_tap_ms.store(now_ms, Ordering::Relaxed);
-            let _ = self.tap_tx.try_send(kind);
-        }
-    }
 }
 
 fn current_cursor() -> (i32, i32) {
@@ -203,6 +182,8 @@ extern "C" {
         callback: CGEventTapCallBack,
         user_info: *mut c_void,
     ) -> CFMachPortRef;
+    fn CGEventSourceFlagsState(state: i32) -> u64;
+    fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
     fn CGEventGetIntegerValueField(event: CGEventRef, field: CGEventField) -> i64;
@@ -217,7 +198,11 @@ extern "C" {
     ) -> CFRunLoopSourceRef;
     fn CFRunLoopGetCurrent() -> CFRunLoopRef;
     fn CFRunLoopAddSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: *const c_void);
-    fn CFRunLoopRunInMode(mode: *const c_void, seconds: f64, return_after_source_handled: bool) -> i32;
+    fn CFRunLoopRunInMode(
+        mode: *const c_void,
+        seconds: f64,
+        return_after_source_handled: bool,
+    ) -> i32;
     fn CFRelease(cf: *const c_void);
     static kCFRunLoopCommonModes: *const c_void;
     static kCFRunLoopDefaultMode: *const c_void;
@@ -225,7 +210,7 @@ extern "C" {
 
 struct TapContext {
     shared: Arc<HookShared>,
-    filter: KeyRepeatFilter,
+    keys: KeyTracker,
     port: CFMachPortRef,
 }
 
@@ -238,10 +223,12 @@ extern "C" fn event_tap_callback(
     if user_info.is_null() {
         return event;
     }
+    // SAFETY: `start` passes a context that outlives the tap, and only this thread uses it.
     let ctx = unsafe { &mut *(user_info as *mut TapContext) };
     // kCGEventTapDisabledByTimeout (0xFFFFFFFE) or DisabledByUserInput (0xFFFFFFFF)
     if event_type == 0xFFFF_FFFE || event_type == 0xFFFF_FFFF {
         if !ctx.port.is_null() {
+            // SAFETY: the port is alive for as long as its callback runs.
             unsafe { CGEventTapEnable(ctx.port, true) };
         }
         return event;
@@ -250,68 +237,43 @@ extern "C" fn event_tap_callback(
         return event;
     }
 
-    let now_ms = ctx.shared.now_ms();
+    let input = &ctx.shared.input;
+    let key = || {
+        // SAFETY: the system keeps the event alive during this callback.
+        unsafe { CGEventGetIntegerValueField(event, EventField::KEYBOARD_EVENT_KEYCODE) as u32 }
+    };
+    let position = || {
+        // SAFETY: as above.
+        let at = unsafe { CGEventGetLocation(event) };
+        (at.x.round() as i32, at.y.round() as i32)
+    };
     match event_type {
         // kCGEventKeyDown = 10
         10 => {
-            let code =
-                unsafe { CGEventGetIntegerValueField(event, EventField::KEYBOARD_EVENT_KEYCODE) }
-                    as u32;
-            if ctx.filter.on_key_down(code, now_ms) {
-                ctx.shared.keys.fetch_add(1, Ordering::Relaxed);
-                let tap = paw_for_macos_keycode(code, &ctx.shared.paw_flip);
-                ctx.filter
-                    .record_paw(code, matches!(tap, TapKind::RightPaw));
-                ctx.shared.try_emit_tap(tap, now_ms);
+            let key = key();
+            if let Some(tap) = ctx.keys.press(key, paw_for_key(key), input.now_ms()) {
+                input.key_pressed(tap);
             }
         }
         // kCGEventKeyUp = 11
         11 => {
-            let code =
-                unsafe { CGEventGetIntegerValueField(event, EventField::KEYBOARD_EVENT_KEYCODE) }
-                    as u32;
-            if let Some(up_kind) = ctx.filter.on_key_up(code, now_ms) {
-                let _ = ctx.shared.tap_tx.try_send(up_kind);
+            if let Some(lift) = ctx.keys.release(key(), input.now_ms()) {
+                input.key_released(lift);
             }
         }
         // kCGEventMouseMoved = 5, LeftMouseDragged = 6, RightMouseDragged = 7
-        5 | 6 | 7 => {
-            let pt = unsafe { CGEventGetLocation(event) };
-            let (x, y) = (pt.x.round() as i32, pt.y.round() as i32);
-            ctx.shared.cursor_x.store(x, Ordering::Relaxed);
-            ctx.shared.cursor_y.store(y, Ordering::Relaxed);
-            let px = ctx.shared.prev_x.swap(x, Ordering::Relaxed);
-            let py = ctx.shared.prev_y.swap(y, Ordering::Relaxed);
-            let step =
-                (x.saturating_sub(px).unsigned_abs() + y.saturating_sub(py).unsigned_abs()).min(800);
-            if step > 0 {
-                ctx.shared
-                    .mouse_distance_px
-                    .fetch_add(step, Ordering::Relaxed);
-            }
+        5..=7 => {
+            input.moved_to(position());
         }
         // kCGEventLeftMouseDown = 1
         1 => {
-            ctx.shared.clicks.fetch_add(1, Ordering::Relaxed);
-            ctx.shared.try_emit_tap(TapKind::MouseClick, now_ms);
+            input.clicked();
         }
         // kCGEventRightMouseDown = 3
-        3 => {
-            let pt = unsafe { CGEventGetLocation(event) };
-            ctx.shared.clicks.fetch_add(1, Ordering::Relaxed);
-            ctx.shared
-                .rclick_x
-                .store(pt.x.round() as i32, Ordering::Relaxed);
-            ctx.shared
-                .rclick_y
-                .store(pt.y.round() as i32, Ordering::Relaxed);
-            ctx.shared.rclick_seq.fetch_add(1, Ordering::Release);
-            ctx.shared.try_emit_tap(TapKind::MouseClick, now_ms);
-        }
+        3 => input.right_clicked(position()),
         // kCGEventScrollWheel = 22
         22 => {
-            ctx.shared.scroll_ticks.fetch_add(1, Ordering::Relaxed);
-            ctx.shared.try_emit_tap(TapKind::Scroll, now_ms);
+            input.scrolled();
         }
         _ => {}
     }
@@ -324,32 +286,18 @@ pub struct MacInputHook {
 }
 
 impl MacInputHook {
+    /// The window thread polls by itself here, so there is nothing to wake.
     pub fn acknowledge(&self) {}
 
-    pub fn start(tap_tx: SyncSender<TapKind>) -> Self {
-        let (ix, iy) = current_cursor();
+    pub fn start(taps: SyncSender<TapKind>) -> Self {
         let shared = Arc::new(HookShared {
-            clock: Instant::now(),
-            keys: AtomicU32::new(0),
-            clicks: AtomicU32::new(0),
-            scroll_ticks: AtomicU32::new(0),
-            mouse_distance_px: AtomicU32::new(0),
-            cursor_x: AtomicI32::new(ix),
-            cursor_y: AtomicI32::new(iy),
-            prev_x: AtomicI32::new(ix),
-            prev_y: AtomicI32::new(iy),
-            rclick_seq: AtomicU32::new(0),
-            rclick_x: AtomicI32::new(0),
-            rclick_y: AtomicI32::new(0),
-            paw_flip: AtomicBool::new(true),
-            last_tap_ms: AtomicU64::new(0),
+            input: SharedInput::new(taps, current_cursor()),
             running: AtomicBool::new(true),
-            tap_tx,
         });
 
         let bg = shared.clone();
         let handle = thread::Builder::new()
-            .name("macos-bongo-input-hook".to_string())
+            .name("macos-input".to_string())
             .spawn(move || {
                 let mask: u64 = (1 << (CGEventType::LeftMouseDown as u64))
                     | (1 << (CGEventType::RightMouseDown as u64))
@@ -362,16 +310,19 @@ impl MacInputHook {
 
                 let mut ctx = Box::new(TapContext {
                     shared: bg.clone(),
-                    filter: KeyRepeatFilter::new(),
+                    keys: KeyTracker::new(),
                     port: std::ptr::null_mut(),
                 });
 
                 let ctx_ptr = (&mut *ctx as *mut TapContext).cast::<c_void>();
                 // kCGSessionEventTap = 1, kCGHeadInsertEventTap = 0, kCGEventTapOptionListenOnly = 1
+                // SAFETY: `ctx` lives until this thread ends, after the tap is released.
                 let port = unsafe { CGEventTapCreate(1, 0, 1, mask, event_tap_callback, ctx_ptr) };
 
                 if !port.is_null() {
                     ctx.port = port;
+                    // SAFETY: the port is valid, and both objects are released once, after the
+                    // last run of the loop that uses them.
                     unsafe {
                         let source = CFMachPortCreateRunLoopSource(std::ptr::null(), port, 0);
                         let rl = CFRunLoopGetCurrent();
@@ -388,17 +339,7 @@ impl MacInputHook {
                         "MeowDesk: grant Input Monitoring / Accessibility permission in System Settings for global keyboard reactions. Falling back to cursor tracking."
                     );
                     while bg.running.load(Ordering::Relaxed) {
-                        let (x, y) = current_cursor();
-                        bg.cursor_x.store(x, Ordering::Relaxed);
-                        bg.cursor_y.store(y, Ordering::Relaxed);
-                        let px = bg.prev_x.swap(x, Ordering::Relaxed);
-                        let py = bg.prev_y.swap(y, Ordering::Relaxed);
-                        let step = (x.saturating_sub(px).unsigned_abs()
-                            + y.saturating_sub(py).unsigned_abs())
-                        .min(800);
-                        if step > 0 {
-                            bg.mouse_distance_px.fetch_add(step, Ordering::Relaxed);
-                        }
+                        bg.input.moved_to(current_cursor());
                         thread::sleep(Duration::from_millis(33));
                     }
                 }
@@ -411,13 +352,28 @@ impl MacInputHook {
         }
     }
 
-    pub fn last_right_click(&self) -> (u32, i32, i32) {
-        let seq = self.shared.rclick_seq.load(Ordering::Acquire);
-        (
-            seq,
-            self.shared.rclick_x.load(Ordering::Relaxed),
-            self.shared.rclick_y.load(Ordering::Relaxed),
-        )
+    pub fn left_button_held(&self) -> bool {
+        // kCGEventSourceStateCombinedSessionState = 0, kCGMouseButtonLeft = 0
+        // SAFETY: no preconditions.
+        unsafe { CGEventSourceButtonState(0, 0) }
+    }
+
+    pub fn ctrl_held(&self) -> bool {
+        // kCGEventSourceStateCombinedSessionState = 0, kCGEventFlagMaskControl = 1 << 18
+        // SAFETY: no preconditions.
+        unsafe { CGEventSourceFlagsState(0) & (1 << 18) != 0 }
+    }
+
+    pub fn cursor_pos(&self) -> (i32, i32) {
+        self.shared.input.cursor()
+    }
+
+    pub fn drain_delta(&self) -> InputDelta {
+        self.shared.input.drain_delta()
+    }
+
+    pub fn last_right_click(&self) -> (u32, (i32, i32)) {
+        self.shared.input.last_right_click()
     }
 
     pub fn shutdown(&self) {
@@ -433,23 +389,5 @@ impl MacInputHook {
 impl Drop for MacInputHook {
     fn drop(&mut self) {
         self.shutdown();
-    }
-}
-
-impl InputSensor for MacInputHook {
-    fn drain_delta(&self) -> InputDelta {
-        InputDelta {
-            keys: self.shared.keys.swap(0, Ordering::Relaxed),
-            clicks: self.shared.clicks.swap(0, Ordering::Relaxed),
-            scroll_ticks: self.shared.scroll_ticks.swap(0, Ordering::Relaxed),
-            mouse_distance_px: self.shared.mouse_distance_px.swap(0, Ordering::Relaxed),
-        }
-    }
-
-    fn cursor_pos(&self) -> (i32, i32) {
-        (
-            self.shared.cursor_x.load(Ordering::Relaxed),
-            self.shared.cursor_y.load(Ordering::Relaxed),
-        )
     }
 }

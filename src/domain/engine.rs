@@ -1,86 +1,58 @@
+//! Counts what the user does each second, and turns it into progress and a mood for the cats.
+
 use std::collections::BTreeMap;
 
-use crate::domain::catalog::{Cat, DEFAULT_CAT_ID};
-use crate::domain::focus::{FocusTracker, DISTRACTION_NUDGE_SECS};
-use crate::domain::progression::{apply_tick_xp, xp_for_next_level, XpAccumulator};
-use crate::domain::types::{
-    CatMood, CatProgress, CatProgressSnapshot, DailyStats, DomainEvent, EngineSnapshot, EquipMode,
-    InputDelta, ProfileState, SmartFocusConsent, UserSettings, WorkCategory,
+use super::{
+    focus::{FocusTracker, DISTRACTION_NUDGE_SECS},
+    profile::normalize,
+    progression::{apply_tick_xp, XpAccumulator},
+    types::{
+        AppUse, CatMoments, CatMood, DailyStats, EngineSnapshot, InputDelta, ProfileState,
+        UserSettings, WorkCategory,
+    },
 };
+
+const CELEBRATION_SECS: u8 = 6;
 
 pub struct CompanionEngine {
     profile: ProfileState,
     today: DailyStats,
-    catalog: Vec<Cat>,
     focus: FocusTracker,
-    xp_acc: XpAccumulator,
-    last_mood: CatMood,
-    last_multiplier: f32,
-    last_streak_seconds: u32,
-    celebrating_remaining_ticks: u8,
+    xp: XpAccumulator,
+    mood: CatMood,
+    streak_seconds: u32,
+    celebrating_secs: u8,
 }
 
 impl CompanionEngine {
-    pub fn new(mut profile: ProfileState, today: DailyStats, catalog: Vec<Cat>) -> Self {
-        // All catalog cats are available from the start — no level-gated cat unlocking.
-        profile.unlocked_memes = catalog.iter().map(|c| c.id.clone()).collect();
-
-        // Ensure every cat in the catalog has an independent progression record.
-        for cat in &catalog {
-            profile.cat_progress.entry(cat.id.clone()).or_default();
-        }
-
-        // Normalize legacy equip_mode if it referenced a removed cat ID.
-        if let EquipMode::Pinned(id) = &profile.equip_mode {
-            if !catalog.iter().any(|c| &c.id == id) {
-                profile.equip_mode = EquipMode::Pinned(DEFAULT_CAT_ID.to_string());
-            }
-        }
-
-        // Migrate legacy v1 profile level onto the active cat if it has no XP yet.
-        let active_id = Self::resolve_active_cat_id(&profile.equip_mode, &catalog);
-        if profile.schema_version < 2 {
-            if let Some(entry) = profile.cat_progress.get_mut(&active_id) {
-                if entry.level == 1 && entry.current_xp == 0 && entry.total_xp == 0 {
-                    entry.level = profile.level.max(1);
-                    entry.current_xp = profile.current_xp;
-                    entry.total_xp = profile.total_lifetime_xp;
-                }
-            }
-            profile.schema_version = 2;
-        }
-
+    pub fn new(mut profile: ProfileState, today: DailyStats) -> Self {
+        normalize(&mut profile);
         Self {
             profile,
             today,
-            catalog,
-            focus: FocusTracker::new(),
-            xp_acc: XpAccumulator::default(),
-            last_mood: CatMood::ChillVibing,
-            last_multiplier: 1.0,
-            last_streak_seconds: 0,
-            celebrating_remaining_ticks: 0,
+            focus: FocusTracker::default(),
+            xp: XpAccumulator::default(),
+            mood: CatMood::ChillVibing,
+            streak_seconds: 0,
+            celebrating_secs: 0,
         }
-    }
-
-    fn resolve_active_cat_id(mode: &EquipMode, catalog: &[Cat]) -> String {
-        if let EquipMode::Pinned(id) = mode {
-            if catalog.iter().any(|c| &c.id == id) {
-                return id.clone();
-            }
-        }
-        catalog
-            .first()
-            .map(|c| c.id.clone())
-            .unwrap_or_else(|| DEFAULT_CAT_ID.to_string())
-    }
-
-    pub fn active_cat_id(&self) -> String {
-        Self::resolve_active_cat_id(&self.profile.equip_mode, &self.catalog)
     }
 
     pub fn profile(&self) -> &ProfileState {
         &self.profile
+    }
+
+    pub fn settings(&self) -> &UserSettings {
+        &self.profile.settings
+    }
+
+    pub fn set_settings(&mut self, settings: UserSettings) {
+        self.profile.settings = settings;
+        normalize(&mut self.profile);
+    }
+
+    pub fn today(&self) -> &DailyStats {
+        &self.today
     }
 
     /// Switches to another day, continuing from whatever was already recorded for it.
@@ -88,410 +60,247 @@ impl CompanionEngine {
         self.today = today;
     }
 
-    pub fn today(&self) -> &DailyStats {
-        &self.today
+    pub fn mood(&self) -> CatMood {
+        self.mood
     }
 
-    pub fn record_pet(&mut self, cat_id: &str) {
-        self.today.pets = self.today.pets.saturating_add(1);
-        let entry = self.today.cat_pets.entry(cat_id.to_string()).or_insert(0);
-        *entry = entry.saturating_add(1);
+    /// How long the user has been working without a break.
+    pub fn streak_seconds(&self) -> u32 {
+        self.streak_seconds
     }
 
-    pub fn record_nap(&mut self, cat_id: &str) {
-        self.today.naps = self.today.naps.saturating_add(1);
-        let entry = self.today.cat_naps.entry(cat_id.to_string()).or_insert(0);
-        *entry = entry.saturating_add(1);
-    }
-
-    pub fn record_treat(&mut self, cat_id: &str) {
-        self.today.treats = self.today.treats.saturating_add(1);
-        let entry = self.today.cat_treats.entry(cat_id.to_string()).or_insert(0);
-        *entry = entry.saturating_add(1);
-    }
-
-    pub fn set_smart_focus_consent(&mut self, consent: SmartFocusConsent) -> EngineSnapshot {
-        self.profile.settings.smart_focus_consent = consent;
-        self.snapshot()
-    }
-
-    pub fn update_settings(&mut self, settings: UserSettings) -> EngineSnapshot {
-        self.profile.settings = settings;
-        self.snapshot()
-    }
-
-    pub fn set_equip_mode(&mut self, mode: EquipMode) -> EngineSnapshot {
-        if let EquipMode::Pinned(id) = &mode {
-            if !self.catalog.iter().any(|c| &c.id == id) {
-                return self.snapshot();
-            }
-        }
-        self.profile.equip_mode = mode;
-        self.snapshot()
-    }
-
+    /// Everything the panel shows.
     pub fn snapshot(&self) -> EngineSnapshot {
-        let active_id = self.active_cat_id();
-        let active_prog = self
-            .profile
-            .cat_progress
-            .get(&active_id)
-            .cloned()
-            .unwrap_or_default();
-
-        let cat_progress: BTreeMap<String, CatProgressSnapshot> = self
-            .catalog
-            .iter()
-            .map(|cat| {
-                let prog = self
-                    .profile
-                    .cat_progress
-                    .get(&cat.id)
-                    .cloned()
-                    .unwrap_or_default();
-                (
-                    cat.id.clone(),
-                    CatProgressSnapshot {
-                        level: prog.level,
-                        current_xp: prog.current_xp,
-                        next_level_xp: xp_for_next_level(prog.level),
-                        total_xp: prog.total_xp,
-                    },
-                )
-            })
-            .collect();
-
         EngineSnapshot {
-            level: active_prog.level,
-            current_xp: active_prog.current_xp,
-            next_level_xp: xp_for_next_level(active_prog.level),
-            multiplier: self.last_multiplier,
-            streak_seconds: self.last_streak_seconds,
-            mood: self.last_mood,
-            prestige_stars: self.profile.prestige_stars,
             today: self.today.clone(),
-            unlocked_memes: self.profile.unlocked_memes.clone(),
-            equip_mode: self.profile.equip_mode.clone(),
             settings: self.profile.settings.clone(),
-            cat_progress,
         }
     }
 
-    pub fn tick(
-        &mut self,
-        today_date: &str,
-        delta: InputDelta,
-        detected_category: Option<WorkCategory>,
-    ) -> (EngineSnapshot, Vec<DomainEvent>) {
-        self.tick_with_app(today_date, delta, detected_category, None)
+    pub fn record_moments(&mut self, cat: &str, moments: CatMoments) {
+        let today = &mut self.today;
+        for (count, all, by_cat) in [
+            (moments.pets, &mut today.pets, &mut today.cat_pets),
+            (moments.naps, &mut today.naps, &mut today.cat_naps),
+            (moments.treats, &mut today.treats, &mut today.cat_treats),
+        ] {
+            if count > 0 {
+                *all = all.saturating_add(count.into());
+                let mine = by_cat.entry(cat.to_string()).or_default();
+                *mine = mine.saturating_add(count.into());
+            }
+        }
     }
 
-    pub fn tick_with_app(
-        &mut self,
-        today_date: &str,
-        delta: InputDelta,
-        detected_category: Option<WorkCategory>,
-        active_app: Option<&str>,
-    ) -> (EngineSnapshot, Vec<DomainEvent>) {
-        let mut events = Vec::new();
+    /// The user was away, for example because the computer slept.
+    pub fn take_break(&mut self) {
+        self.focus = FocusTracker::default();
+        self.streak_seconds = 0;
+    }
 
-        if self.today.date != today_date {
-            events.push(DomainEvent::DailyRollover {
-                completed_day: self.today.clone(),
-            });
-            self.today = DailyStats::new(today_date);
-        }
+    /// Counts one second. `app` is `None` while the user does not share which app they use.
+    /// Returns whether the first cat, which gets all the experience, reached a new level.
+    pub fn tick(&mut self, input: InputDelta, app: Option<&AppUse>) -> bool {
+        self.celebrating_secs = self.celebrating_secs.saturating_sub(1);
+        let category = app.map(|app| app.category);
+        let focus = self.focus.tick(input.has_any_activity(), category);
+        self.streak_seconds = focus.streak_seconds;
 
-        if self.celebrating_remaining_ticks > 0 {
-            self.celebrating_remaining_ticks -= 1;
-        }
-
-        let focus_out = self.focus.tick(
-            delta.has_any_activity(),
-            detected_category,
-            self.profile.settings.smart_focus_consent,
-        );
-        self.last_multiplier = focus_out.multiplier;
-        self.last_streak_seconds = focus_out.streak_seconds;
-
-        self.today.keys = self.today.keys.saturating_add(delta.keys as u64);
-        self.today.clicks = self.today.clicks.saturating_add(delta.clicks as u64);
-        self.today.scrolls = self.today.scrolls.saturating_add(delta.scroll_ticks as u64);
-        self.today.distance_px = self
-            .today
+        let today = &mut self.today;
+        today.keys = today.keys.saturating_add(input.keys.into());
+        today.clicks = today.clicks.saturating_add(input.clicks.into());
+        today.scrolls = today.scrolls.saturating_add(input.scroll_ticks.into());
+        today.distance_px = today
             .distance_px
-            .saturating_add(delta.mouse_distance_px as u64);
-
-        if focus_out.is_active_for_heartbeat {
-            self.today.active_seconds = self.today.active_seconds.saturating_add(1);
-            if let Some(app_name) = active_app {
-                let entry = self
-                    .today
-                    .app_seconds
-                    .entry(app_name.to_string())
-                    .or_insert(0);
-                *entry = entry.saturating_add(1);
+            .saturating_add(input.mouse_distance_px.into());
+        today.longest_streak_seconds = today.longest_streak_seconds.max(focus.streak_seconds);
+        if focus.is_working {
+            count_second(&mut today.active_seconds);
+            if let Some(name) = app.and_then(|app| app.name.as_ref()) {
+                count_app_second(&mut today.app_seconds, name);
             }
         }
-        self.today.longest_streak_seconds = self
-            .today
-            .longest_streak_seconds
-            .max(focus_out.streak_seconds);
-
-        match focus_out.effective_category {
-            WorkCategory::VibeCode => {
-                self.today.category_seconds.vibe_code =
-                    self.today.category_seconds.vibe_code.saturating_add(1);
-            }
-            WorkCategory::OfficeDocs => {
-                self.today.category_seconds.office_docs =
-                    self.today.category_seconds.office_docs.saturating_add(1);
-            }
-            WorkCategory::Neutral if focus_out.is_active_for_heartbeat => {
-                self.today.category_seconds.neutral =
-                    self.today.category_seconds.neutral.saturating_add(1);
-            }
-            WorkCategory::Distraction => {
-                self.today.category_seconds.distraction =
-                    self.today.category_seconds.distraction.saturating_add(1);
-            }
-            _ => {}
+        let seconds = &mut today.category_seconds;
+        match focus.category {
+            WorkCategory::VibeCode => count_second(&mut seconds.vibe_code),
+            WorkCategory::OfficeDocs => count_second(&mut seconds.office_docs),
+            WorkCategory::Neutral => count_second(&mut seconds.neutral),
+            WorkCategory::Distraction => count_second(&mut seconds.distraction),
+            WorkCategory::Idle => {}
         }
 
-        let active_id = self.active_cat_id();
-        let active_entry = self
-            .profile
-            .cat_progress
-            .entry(active_id)
-            .or_insert_with(CatProgress::default);
-
-        let prog = apply_tick_xp(
-            active_entry.level,
-            active_entry.current_xp,
-            &delta,
-            focus_out.is_active_for_heartbeat,
-            focus_out.multiplier,
-            &mut self.xp_acc,
-        );
-
-        active_entry.level = prog.new_level;
-        active_entry.current_xp = prog.new_current_xp;
-        active_entry.total_xp = active_entry.total_xp.saturating_add(prog.gained_xp);
-
-        // Mirror active cat level/xp on top-level profile fields for backward compatibility.
-        self.profile.level = active_entry.level;
-        self.profile.current_xp = active_entry.current_xp;
-        self.profile.total_lifetime_xp = self
-            .profile
-            .total_lifetime_xp
-            .saturating_add(prog.gained_xp);
-        self.profile.prestige_stars = self
-            .profile
-            .prestige_stars
-            .saturating_add(prog.prestige_gained);
-
-        for &lv in &prog.levels_gained {
-            events.push(DomainEvent::LevelUp { new_level: lv });
-            self.celebrating_remaining_ticks = 6;
+        let leveled_up = self.gain_xp(&input, focus.is_working, focus.multiplier);
+        if leveled_up {
+            self.celebrating_secs = CELEBRATION_SECS;
         }
-
-        self.last_mood = if focus_out.effective_category == WorkCategory::Idle {
+        self.mood = if focus.category == WorkCategory::Idle {
             CatMood::SleepyIdle
-        } else if focus_out.effective_category == WorkCategory::Distraction
-            && focus_out.distraction_seconds >= DISTRACTION_NUDGE_SECS
-        {
+        } else if focus.distraction_seconds >= DISTRACTION_NUDGE_SECS {
             CatMood::JudgingDistraction
-        } else if self.celebrating_remaining_ticks > 0 {
+        } else if self.celebrating_secs > 0 {
             CatMood::Celebrating
-        } else if delta.keys >= 3 || (delta.keys > 0 && delta.clicks > 0) {
+        } else if input.keys >= 3 || (input.keys > 0 && input.clicks > 0) {
             CatMood::BongoTyping
-        } else if focus_out.streak_seconds >= 3600 && delta.scroll_ticks == 0 {
+        } else if focus.streak_seconds >= 3600 && input.scroll_ticks == 0 {
             CatMood::DeepFlow
-        } else if delta.scroll_ticks > 0 && delta.keys == 0 {
+        } else if input.scroll_ticks > 0 && input.keys == 0 {
             CatMood::ReadingFocus
         } else {
             CatMood::ChillVibing
         };
+        leveled_up
+    }
 
-        (self.snapshot(), events)
+    /// Returns whether the first cat reached a new level.
+    fn gain_xp(&mut self, input: &InputDelta, is_working: bool, multiplier: f32) -> bool {
+        let profile = &mut self.profile;
+        let lead = profile.settings.active_cats[0].clone();
+        let cat = profile.cat_progress.entry(lead).or_default();
+        let gain = apply_tick_xp(
+            cat.level,
+            cat.current_xp,
+            input,
+            is_working,
+            multiplier,
+            &mut self.xp,
+        );
+        cat.level = gain.new_level;
+        cat.current_xp = gain.new_current_xp;
+        cat.total_xp = cat.total_xp.saturating_add(gain.gained_xp);
+
+        // Version 0.2 still reads these.
+        profile.level = cat.level;
+        profile.current_xp = cat.current_xp;
+        profile.total_lifetime_xp = profile.total_lifetime_xp.saturating_add(gain.gained_xp);
+        profile.prestige_stars = profile.prestige_stars.saturating_add(gain.prestige_gained);
+        !gain.levels_gained.is_empty()
+    }
+}
+
+fn count_second(seconds: &mut u32) {
+    *seconds = seconds.saturating_add(1);
+}
+
+fn count_app_second(apps: &mut BTreeMap<String, u32>, name: &str) {
+    // Looks first, because an entry would need a new string every second.
+    match apps.get_mut(name) {
+        Some(seconds) => count_second(seconds),
+        None => {
+            apps.insert(name.to_string(), 1);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::catalog::cats;
+
+    fn engine() -> CompanionEngine {
+        CompanionEngine::new(ProfileState::default(), DailyStats::new("2026-12-27"))
+    }
+
+    fn app(category: WorkCategory) -> AppUse {
+        AppUse {
+            category,
+            name: Some("Editor".into()),
+        }
+    }
+
+    fn keys(keys: u32) -> InputDelta {
+        InputDelta {
+            keys,
+            ..Default::default()
+        }
+    }
 
     #[test]
-    fn transitions_moods_accurately_across_typing_reading_vibing_distraction_and_sleep() {
-        let mut profile = ProfileState::default();
-        profile.settings.smart_focus_consent = SmartFocusConsent::Granted;
-        let mut engine = CompanionEngine::new(profile, DailyStats::new("2026-12-27"), cats());
+    fn the_mood_follows_what_the_user_does() {
+        let mut engine = engine();
+        let (code, video) = (app(WorkCategory::VibeCode), app(WorkCategory::Distraction));
+        engine.tick(keys(8), Some(&code));
+        assert_eq!(engine.mood(), CatMood::BongoTyping);
 
-        let (snap_type, _) = engine.tick(
-            "2026-12-27",
-            InputDelta {
-                keys: 8,
-                ..Default::default()
-            },
-            Some(WorkCategory::VibeCode),
-        );
-        assert_eq!(snap_type.mood, CatMood::BongoTyping);
+        let scrolling = InputDelta {
+            scroll_ticks: 4,
+            ..Default::default()
+        };
+        engine.tick(scrolling, Some(&app(WorkCategory::OfficeDocs)));
+        assert_eq!(engine.mood(), CatMood::ReadingFocus);
 
-        let (snap_read, _) = engine.tick(
-            "2026-12-27",
-            InputDelta {
-                scroll_ticks: 4,
-                ..Default::default()
-            },
-            Some(WorkCategory::OfficeDocs),
-        );
-        assert_eq!(snap_read.mood, CatMood::ReadingFocus);
+        engine.tick(InputDelta::default(), Some(&code));
+        assert_eq!(engine.mood(), CatMood::ChillVibing);
 
-        let (snap_vibe, _) = engine.tick(
-            "2026-12-27",
-            InputDelta::default(),
-            Some(WorkCategory::VibeCode),
-        );
-        assert_eq!(snap_vibe.mood, CatMood::ChillVibing);
-
-        let mut last_snap = snap_vibe;
+        let clicking = InputDelta {
+            clicks: 1,
+            ..Default::default()
+        };
         for _ in 0..185 {
-            let (s, _) = engine.tick(
-                "2026-12-27",
-                InputDelta {
-                    clicks: 1,
-                    ..Default::default()
-                },
-                Some(WorkCategory::Distraction),
-            );
-            last_snap = s;
+            engine.tick(clicking, Some(&video));
         }
-        assert_eq!(last_snap.mood, CatMood::JudgingDistraction);
+        assert_eq!(engine.mood(), CatMood::JudgingDistraction);
 
         for _ in 0..200 {
-            let (s, _) = engine.tick(
-                "2026-12-27",
-                InputDelta::default(),
-                Some(WorkCategory::VibeCode),
-            );
-            last_snap = s;
+            engine.tick(InputDelta::default(), Some(&code));
         }
-        assert_eq!(last_snap.mood, CatMood::SleepyIdle);
+        assert_eq!(engine.mood(), CatMood::SleepyIdle);
+        assert!(engine.today().app_seconds["Editor"] > 100);
     }
 
     #[test]
-    fn all_curated_cats_are_available_immediately_without_level_gating() {
-        let mut engine = CompanionEngine::new(
-            ProfileState::default(),
-            DailyStats::new("2026-12-27"),
-            cats(),
-        );
-        for cat in cats() {
-            let mode = EquipMode::Pinned(cat.id);
-            assert_eq!(engine.set_equip_mode(mode.clone()).equip_mode, mode);
-        }
-        assert_eq!(engine.profile().unlocked_memes.len(), cats().len());
-        assert_eq!(engine.snapshot().level, 1);
+    fn only_the_first_cat_levels_up() {
+        let mut engine = engine();
+        let mut settings = engine.settings().clone();
+        settings.active_cats = vec!["popcat".into(), "bongo_classic".into()];
+        engine.set_settings(settings.clone());
+        let level_ups = (0..9).filter(|_| engine.tick(keys(18), None)).count();
+        assert_eq!(level_ups, 1);
+        assert_eq!(engine.mood(), CatMood::Celebrating);
+        assert_eq!(engine.profile().cat_progress["popcat"].level, 2);
+        assert_eq!(engine.profile().cat_progress["bongo_classic"].level, 1);
+        assert_eq!(engine.profile().level, 2);
+
+        // Putting a cat with a higher level first is no level up.
+        settings.active_cats = vec!["bongo_classic".into()];
+        engine.set_settings(settings.clone());
+        engine.tick(InputDelta::default(), None);
+        settings.active_cats = vec!["popcat".into()];
+        engine.set_settings(settings);
+        assert!(!engine.tick(InputDelta::default(), None));
+        assert_eq!(engine.profile().level, 2);
     }
 
     #[test]
-    fn levels_up_only_the_active_cat_independently() {
-        let mut engine = CompanionEngine::new(
-            ProfileState::default(),
-            DailyStats::new("2026-12-27"),
-            cats(),
-        );
-
-        engine.set_equip_mode(EquipMode::Pinned("popcat".into()));
-
-        let mut all_events = Vec::new();
-        let mut final_snap = engine.snapshot();
-        for _ in 0..9 {
-            let (s, evs) = engine.tick(
-                "2026-12-27",
-                InputDelta {
-                    keys: 18,
-                    ..Default::default()
-                },
-                None,
-            );
-            final_snap = s;
-            all_events.extend(evs);
-        }
-
-        assert_eq!(final_snap.level, 2);
-        assert_eq!(final_snap.cat_progress["popcat"].level, 2);
-        assert_eq!(final_snap.cat_progress["bongo_classic"].level, 1);
-        assert!(all_events
-            .iter()
-            .any(|e| matches!(e, DomainEvent::LevelUp { new_level: 2 })));
-        assert!(!all_events
-            .iter()
-            .any(|e| matches!(e, DomainEvent::MemeUnlocked { .. })));
-
-        // Switching back to Bông shows Bông's own level 1.
-        let bong_snap = engine.set_equip_mode(EquipMode::Pinned("bongo_classic".into()));
-        assert_eq!(bong_snap.level, 1);
-        assert_eq!(bong_snap.current_xp, 0);
-    }
-
-    #[test]
-    fn migrates_legacy_v1_profile_and_removed_cat_selection_gracefully() {
-        let mut legacy = ProfileState::default();
-        legacy.schema_version = 1;
-        legacy.level = 5;
-        legacy.current_xp = 320;
-        legacy.equip_mode = EquipMode::Pinned("pikachu".into());
-
-        let engine = CompanionEngine::new(legacy, DailyStats::new("2026-12-27"), cats());
-        let snap = engine.snapshot();
-        assert_eq!(snap.equip_mode, EquipMode::Pinned("bongo_classic".into()));
-        assert_eq!(snap.level, 5);
-        assert_eq!(snap.current_xp, 320);
-        assert_eq!(snap.cat_progress["bongo_classic"].level, 5);
-        assert_eq!(snap.cat_progress["popcat"].level, 1);
-    }
-
-    #[test]
-    fn rolls_over_midnight_and_year_end_without_losing_xp_level_or_streak() {
-        let mut profile = ProfileState::default();
-        profile.schema_version = 1;
-        profile.level = 5;
-        profile.current_xp = 320;
-        let mut engine = CompanionEngine::new(profile, DailyStats::new("2026-12-31"), cats());
-
+    fn a_new_day_keeps_the_streak_and_the_experience() {
+        let mut engine = engine();
         for _ in 0..10 {
-            engine.tick(
-                "2026-12-31",
-                InputDelta {
-                    keys: 10,
-                    clicks: 2,
-                    ..Default::default()
-                },
-                None,
-            );
+            engine.tick(keys(10), None);
         }
         assert_eq!(engine.today().keys, 100);
+        let xp = engine.profile().current_xp;
+        engine.set_today(DailyStats::new("2026-12-28"));
+        engine.tick(keys(5), None);
+        assert_eq!(engine.today().keys, 5);
+        assert!(engine.profile().current_xp > xp);
+        assert_eq!(engine.streak_seconds(), 11);
 
-        let (snap_new_day, events) = engine.tick(
-            "2027-01-01",
-            InputDelta {
-                keys: 5,
-                ..Default::default()
-            },
-            None,
-        );
+        engine.take_break();
+        engine.tick(keys(5), None);
+        assert_eq!(engine.streak_seconds(), 1);
+    }
 
-        assert!(events.iter().any(|e| matches!(
-            e,
-            DomainEvent::DailyRollover { completed_day }
-                if completed_day.date == "2026-12-31" && completed_day.keys == 100
-        )));
-        assert_eq!(snap_new_day.today.date, "2027-01-01");
-        assert_eq!(snap_new_day.today.keys, 5);
-        assert_eq!(snap_new_day.level, 5);
-        assert!(snap_new_day.current_xp > 320);
-        assert_eq!(snap_new_day.streak_seconds, 11);
+    #[test]
+    fn moments_count_for_the_day_and_for_the_cat() {
+        let mut engine = engine();
+        let moments = CatMoments {
+            pets: 2,
+            naps: 0,
+            treats: 1,
+        };
+        engine.record_moments("popcat", moments);
+        engine.record_moments("tuxedo", moments);
+        let today = engine.today();
+        assert_eq!((today.pets, today.naps, today.treats), (4, 0, 2));
+        assert_eq!(today.cat_pets["popcat"], 2);
+        assert!(today.cat_naps.is_empty());
     }
 }

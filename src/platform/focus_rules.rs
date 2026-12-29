@@ -1,4 +1,6 @@
-use crate::domain::types::WorkCategory;
+//! Knows common programs by name, on every system.
+
+use crate::domain::types::{AppUse, WorkCategory};
 
 const VIBE_CODE_APPS: &[&str] = &[
     "code",
@@ -79,27 +81,6 @@ const OFFICE_APPS: &[&str] = &[
     "keynote",
 ];
 
-const BROWSER_APPS: &[&str] = &[
-    "chrome",
-    "google chrome",
-    "google-chrome",
-    "chromium",
-    "chromium-browser",
-    "msedge",
-    "microsoft edge",
-    "safari",
-    "firefox",
-    "firefox-esr",
-    "brave",
-    "brave browser",
-    "brave-browser",
-    "arc",
-    "opera",
-    "vivaldi",
-    "coccoc",
-    "zen",
-];
-
 const DISTRACTION_APPS: &[&str] = &[
     "vlc",
     "netflix",
@@ -110,19 +91,8 @@ const DISTRACTION_APPS: &[&str] = &[
     "valorant",
 ];
 
-const BROWSER_DISTRACTION_KEYWORDS: &[&str] = &[
-    "youtube",
-    "tiktok",
-    "facebook",
-    "instagram",
-    "netflix",
-    "twitch",
-    "reddit",
-    "9gag",
-];
-
 /// Normalizes a process/application name across Windows (`.exe`), macOS (`.app`), and Linux.
-pub fn normalize_app_key(raw: &str) -> String {
+fn normalize_app_key(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     let stripped = lower
         .strip_suffix(".exe")
@@ -131,42 +101,31 @@ pub fn normalize_app_key(raw: &str) -> String {
     stripped.to_string()
 }
 
-pub fn is_browser_app(name_lower: &str) -> bool {
-    let key = normalize_app_key(name_lower);
-    BROWSER_APPS.contains(&key.as_str())
+/// What to count for a program with this name.
+pub fn app_use(raw: &str) -> AppUse {
+    AppUse {
+        category: classify_app(raw),
+        name: friendly_app_name(raw),
+    }
 }
 
-pub fn classify_process_and_title(
-    app_name_lower: &str,
-    window_title_opt: Option<&str>,
-    browser_keyword_nudge: bool,
-) -> WorkCategory {
-    let key = normalize_app_key(app_name_lower);
-    if VIBE_CODE_APPS.contains(&key.as_str()) {
-        return WorkCategory::VibeCode;
+fn classify_app(raw: &str) -> WorkCategory {
+    let key = normalize_app_key(raw);
+    let known = |apps: &[&str]| apps.contains(&key.as_str());
+    if known(VIBE_CODE_APPS) {
+        WorkCategory::VibeCode
+    } else if known(OFFICE_APPS) {
+        WorkCategory::OfficeDocs
+    } else if known(DISTRACTION_APPS) {
+        WorkCategory::Distraction
+    } else {
+        WorkCategory::Neutral
     }
-    if OFFICE_APPS.contains(&key.as_str()) {
-        return WorkCategory::OfficeDocs;
-    }
-    if DISTRACTION_APPS.contains(&key.as_str()) {
-        return WorkCategory::Distraction;
-    }
-    if BROWSER_APPS.contains(&key.as_str()) && browser_keyword_nudge {
-        if let Some(title) = window_title_opt {
-            let lower = title.to_lowercase();
-            if BROWSER_DISTRACTION_KEYWORDS
-                .iter()
-                .any(|kw| lower.contains(kw))
-            {
-                return WorkCategory::Distraction;
-            }
-        }
-    }
-    WorkCategory::Neutral
 }
 
-pub fn friendly_app_name(raw_lower: &str) -> Option<String> {
-    let key = normalize_app_key(raw_lower);
+/// The name to show, or `None` for programs that are not worth listing.
+fn friendly_app_name(raw: &str) -> Option<String> {
+    let key = normalize_app_key(raw);
     if key.is_empty()
         || matches!(
             key.as_str(),
@@ -239,35 +198,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classifies_cross_platform_apps_and_browser_privacy_modes() {
-        assert_eq!(
-            classify_process_and_title("code.exe", None, false),
-            WorkCategory::VibeCode
-        );
-        assert_eq!(
-            classify_process_and_title("Xcode.app", None, false),
-            WorkCategory::VibeCode
-        );
-        assert_eq!(
-            classify_process_and_title("gnome-terminal-server", None, false),
-            WorkCategory::VibeCode
-        );
-        assert_eq!(
-            classify_process_and_title("excel.exe", None, false),
-            WorkCategory::OfficeDocs
-        );
-        assert_eq!(
-            classify_process_and_title("chrome.exe", Some("YouTube - Funny Cats"), false),
-            WorkCategory::Neutral
-        );
-        assert_eq!(
-            classify_process_and_title("google-chrome", Some("YouTube - Funny Cats"), true),
-            WorkCategory::Distraction
-        );
-        assert_eq!(
-            classify_process_and_title("Safari", Some("YouTube - Lo-Fi"), true),
-            WorkCategory::Distraction
-        );
+    fn classifies_apps_from_every_system() {
+        for (app, category) in [
+            ("code.exe", WorkCategory::VibeCode),
+            ("Xcode.app", WorkCategory::VibeCode),
+            ("gnome-terminal-server", WorkCategory::VibeCode),
+            ("excel.exe", WorkCategory::OfficeDocs),
+            ("steam", WorkCategory::Distraction),
+            ("chrome.exe", WorkCategory::Neutral),
+        ] {
+            assert_eq!(classify_app(app), category, "{app}");
+        }
     }
 
     #[test]
