@@ -1,12 +1,16 @@
 //! What all three input hooks have in common: which paw a key belongs to, and the numbers that
 //! the hook threads share with the window thread.
 
+#[cfg(target_os = "windows")]
+use std::sync::atomic::AtomicU8;
 use std::sync::{
     atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering},
     mpsc::SyncSender,
 };
 use std::time::Instant;
 
+#[cfg(target_os = "windows")]
+use super::GamepadState;
 use super::TapKind;
 use crate::domain::types::InputDelta;
 
@@ -140,6 +144,13 @@ pub(super) struct SharedInput {
     counted: [AtomicI32; 2],
     right_clicks: AtomicU32,
     right_click: [AtomicI32; 2],
+    /// Packed `GamepadState` without `pressed`: stick_x (i16), stick_y (i16), buttons (u8),
+    /// flags (u8: bit0 connected, bit1 active), revision (u16).
+    #[cfg(target_os = "windows")]
+    gamepad: AtomicU64,
+    /// Newly pressed face buttons latched until the window thread reads them.
+    #[cfg(target_os = "windows")]
+    gamepad_pressed: AtomicU8,
 }
 
 fn pair((x, y): (i32, i32)) -> [AtomicI32; 2] {
@@ -174,6 +185,10 @@ impl SharedInput {
             counted: pair(cursor),
             right_clicks: AtomicU32::new(0),
             right_click: pair((0, 0)),
+            #[cfg(target_os = "windows")]
+            gamepad: AtomicU64::new(0),
+            #[cfg(target_os = "windows")]
+            gamepad_pressed: AtomicU8::new(0),
         }
     }
 
@@ -282,6 +297,55 @@ impl SharedInput {
     pub fn last_right_click(&self) -> (u32, (i32, i32)) {
         let count = self.right_clicks.load(Ordering::Acquire);
         (count, load(&self.right_click))
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn set_gamepad(
+        &self,
+        stick: [f32; 2],
+        buttons: u8,
+        newly_pressed: u8,
+        active: bool,
+        connected: bool,
+        bump_activity: u32,
+    ) {
+        if newly_pressed != 0 {
+            self.gamepad_pressed
+                .fetch_or(newly_pressed, Ordering::Relaxed);
+        }
+        if bump_activity > 0 {
+            self.keys.fetch_add(bump_activity, Ordering::Relaxed);
+        }
+        let prev = self.gamepad.load(Ordering::Relaxed);
+        let revision = ((prev >> 48) as u16).wrapping_add(1);
+        let sx = (stick[0].clamp(-1., 1.) * 10_000.).round() as i16 as u16 as u64;
+        let sy = (stick[1].clamp(-1., 1.) * 10_000.).round() as i16 as u16 as u64;
+        let flags = u64::from(connected) | (u64::from(active) << 1);
+        let packed = sx
+            | (sy << 16)
+            | (u64::from(buttons) << 32)
+            | (flags << 40)
+            | (u64::from(revision) << 48);
+        self.gamepad.store(packed, Ordering::Release);
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn gamepad_state(&self) -> GamepadState {
+        let packed = self.gamepad.load(Ordering::Acquire);
+        let sx = (packed & 0xFFFF) as u16 as i16 as f32 / 10_000.;
+        let sy = ((packed >> 16) & 0xFFFF) as u16 as i16 as f32 / 10_000.;
+        let buttons = ((packed >> 32) & 0xFF) as u8;
+        let flags = ((packed >> 40) & 0xFF) as u8;
+        let revision = (packed >> 48) as u16;
+        let pressed = self.gamepad_pressed.swap(0, Ordering::Relaxed);
+        GamepadState {
+            stick: [sx, sy],
+            buttons,
+            pressed,
+            connected: flags & 1 != 0,
+            active: flags & 2 != 0,
+            revision,
+        }
     }
 }
 

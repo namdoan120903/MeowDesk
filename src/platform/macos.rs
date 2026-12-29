@@ -561,6 +561,10 @@ impl MacInputHook {
         self.shared.input.last_right_click()
     }
 
+    pub fn gamepad_state(&self) -> super::GamepadState {
+        super::GamepadState::default()
+    }
+
     pub fn shutdown(&self) {
         self.shared.running.store(false, Ordering::Release);
         if let Ok(mut guard) = self.join_handle.lock() {

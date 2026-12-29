@@ -102,6 +102,11 @@ impl Painter {
             fish_rot: 0.,
             fish_scale: 0.,
             vfx: 0.,
+            // Keep only whether the static keyboard desk belongs in the cached background.
+            gamepad: if pose.gamepad > 0. { 1. } else { 0. },
+            stick: [0.; 2],
+            buttons: 0,
+            gp_paw_r: [0.; 2],
             ..pose
         };
         let still_body = Pose {
@@ -231,9 +236,11 @@ impl Painter {
         if let Some(collar) = &gear.collar {
             self.layer(&format!("collar/{collar}"), body, 1.);
         }
-        for part in ["base", "middle"] {
-            let id = format!("{}/{part}", desk.folder());
-            self.layer(&id, Transform::identity(), 1.);
+        if pose.gamepad <= 0. {
+            for part in ["base", "middle"] {
+                let id = format!("{}/{part}", desk.folder());
+                self.layer(&id, Transform::identity(), 1.);
+            }
         }
     }
 
@@ -265,35 +272,139 @@ impl Painter {
         self.layer(&format!("{cat}/smile"), body, smile);
     }
 
-    /// The keys, the mouse and the paws on them.
+    /// The keys, the mouse, the Xbox gamepad (when active or swapping) and the paws on them.
     fn draw_hands(&mut self, cat: &str, pose: Pose, desk: DeskTheme) {
+        let gp = pose.gamepad.clamp(0., 1.);
         let desk = desk.folder();
-        for (side, key) in ["left", "right"].into_iter().enumerate() {
-            let lit = pose.keys >> side & 1;
-            let shift = self.layers.shift(0., pose.key_y[side]);
-            self.layer(&format!("{desk}/{key}{lit}"), shift, 1.);
+
+        // Phase 1 (0.0 -> 0.45): keyboard & mouse tuck down away.
+        if gp < 0.45 {
+            let stow = (gp / 0.45).clamp(0., 1.);
+            let ease = stow * stow * (3. - 2. * stow);
+            let opacity = (1. - ease).clamp(0., 1.);
+            let desk_xform = if gp == 0. {
+                Transform::identity()
+            } else {
+                self.layers.place(Placement {
+                    pivot: (114., 116.),
+                    shift: (0., ease * 24.),
+                    angle: ease * -3.,
+                    scale: (1. - ease * 0.08, 1. - ease * 0.08),
+                })
+            };
+            if gp > 0. {
+                for part in ["base", "middle"] {
+                    self.layer(&format!("{desk}/{part}"), desk_xform, opacity);
+                }
+            }
+            for (side, key) in ["left", "right"].into_iter().enumerate() {
+                let lit = pose.keys >> side & 1;
+                let shift = self.layers.shift(0., pose.key_y[side]);
+                self.layer(
+                    &format!("{desk}/{key}{lit}"),
+                    desk_xform.pre_concat(shift),
+                    opacity,
+                );
+            }
+            let shift = self.layers.shift(pose.dx, pose.dy);
+            let clicked = u8::from(pose.click);
+            self.layer(
+                &format!("{desk}/mouse{clicked}"),
+                desk_xform.pre_concat(shift),
+                opacity,
+            );
         }
-        let shift = self.layers.shift(pose.dx, pose.dy);
-        let clicked = u8::from(pose.click);
-        self.layer(&format!("{desk}/mouse{clicked}"), shift, 1.);
+
+        // Phase 2 (0.42 -> 1.0): white Xbox controller pops up tilted face-up.
+        if gp > 0.42 {
+            let t = ((gp - 0.42) / 0.58).clamp(0., 1.);
+            // Smooth ease-out with gentle cute pop overshoot.
+            let inv = 1. - t;
+            let pop = 1. - inv * inv * inv;
+            let overshoot = (t * PI).sin() * 0.045 * inv;
+            let scale = 0.86 + 0.14 * pop + overshoot;
+            let opacity = (t * 2.4).min(1.);
+            let gp_xform = if gp >= 0.999 {
+                Transform::identity()
+            } else {
+                self.layers.place(Placement {
+                    pivot: (114., 106.),
+                    shift: (0., (1. - pop) * 26. - overshoot * 28.),
+                    angle: (1. - pop) * 4.5,
+                    scale: (scale, scale),
+                })
+            };
+            self.layer("gamepad/body", gp_xform, opacity);
+            self.draw_stick(pose.stick, gp_xform, opacity);
+            for (bit, name) in ["btn_a", "btn_b", "btn_x", "btn_y"].into_iter().enumerate() {
+                let down = (pose.buttons >> bit) & 1;
+                self.layer(&format!("gamepad/{name}{down}"), gp_xform, opacity);
+            }
+        }
+
+        // Paws: smoothly morph between keyboard/mouse resting poses and holding the Xbox controller.
         let [left_y, right_y] = pose.paw_y;
-        for (side, paw, x, shift) in [
-            (0, "paw_l", 62., (0., left_y)),
-            (
-                1,
-                "paw_r",
-                132.,
-                (pose.travel, pose.travel_y + right_y + pose.wheel),
-            ),
+        let paw_blend = ((gp - 0.30) / 0.55).clamp(0., 1.);
+        let paw_t = paw_blend * paw_blend * (3. - 2. * paw_blend);
+        // Little lift in the middle of the swap while stowing the keyboard.
+        let swap_hop = (gp * PI).sin() * -5.5;
+
+        let kb_left = (0., left_y);
+        let gp_left = (
+            7.5 + pose.stick[0] * 3.8,
+            1.0 + pose.stick[1] * 2.0 + left_y * 0.35,
+        );
+        let left_shift = (
+            kb_left.0 + (gp_left.0 - kb_left.0) * paw_t,
+            kb_left.1 + (gp_left.1 - kb_left.1) * paw_t + swap_hop,
+        );
+        let left_angle = pose.rot[0] * (1. - paw_t) + (-6. + pose.stick[0] * 6.) * paw_t;
+        let left_scale = 1. - 0.14 * paw_t;
+
+        let kb_right = (pose.travel, pose.travel_y + right_y + pose.wheel);
+        let gp_right = (
+            24.5 + pose.gp_paw_r[0],
+            1.0 + pose.gp_paw_r[1] + right_y * 0.45,
+        );
+        let right_shift = (
+            kb_right.0 + (gp_right.0 - kb_right.0) * paw_t,
+            kb_right.1 + (gp_right.1 - kb_right.1) * paw_t + swap_hop,
+        );
+        let right_angle =
+            pose.rot[1] * (1. - paw_t) + (6. + pose.gp_paw_r[0] * 0.4 + pose.rot[1] * 0.5) * paw_t;
+        let right_scale = 1. - 0.14 * paw_t;
+
+        for (side, paw, x, shift, angle, scale) in [
+            (0, "paw_l", 62., left_shift, left_angle, left_scale),
+            (1, "paw_r", 132., right_shift, right_angle, right_scale),
         ] {
             let place = self.layers.place(Placement {
                 pivot: (x, 94.),
                 shift,
-                angle: pose.rot[side],
-                scale: (1., 1. + pose.squish[side]),
+                angle,
+                scale: (scale, scale * (1. + pose.squish[side])),
             });
             self.layer(&format!("{cat}/{paw}"), place, 1.);
         }
+    }
+
+    /// Draws the chubby round left thumbstick cap gliding smoothly 360° inside its socket.
+    fn draw_stick(&mut self, stick: [f32; 2], gp_xform: Transform, opacity: f32) {
+        let len = (stick[0] * stick[0] + stick[1] * stick[1]).sqrt();
+        let (sx, sy) = if len > 1. {
+            (stick[0] / len, stick[1] / len)
+        } else {
+            (stick[0], stick[1])
+        };
+        let (dx, dy) = (sx * 4.0, sy * 2.1);
+        let cap_scale = 1. + sy * 0.04;
+        let cap_place = self.layers.place(Placement {
+            pivot: (87.5, 106.0),
+            shift: (dx, dy),
+            angle: sx * 8.,
+            scale: (cap_scale, cap_scale),
+        });
+        self.layer("gamepad/stick", gp_xform.pre_concat(cap_place), opacity);
     }
 
     /// Two hearts that float up slowly, one after the other.
@@ -382,6 +493,12 @@ mod tests {
         }
         for effect in ["fish", "heart", "z_mint", "z_pink"] {
             has(format!("vfx/{effect}"));
+        }
+        for part in [
+            "body", "stick", "btn_a0", "btn_a1", "btn_b0", "btn_b1", "btn_x0", "btn_x1", "btn_y0",
+            "btn_y1",
+        ] {
+            has(format!("gamepad/{part}"));
         }
     }
 

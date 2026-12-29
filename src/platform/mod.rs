@@ -86,6 +86,23 @@ pub enum TapKind {
     Scroll,
 }
 
+/// Snapshot of an Xbox-style gamepad (left analog stick + A/B/X/Y face buttons).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GamepadState {
+    /// Left analog stick deflection in `[-1.0, 1.0]` for `(x, y)` where `+x` is right and `+y` is down.
+    pub stick: [f32; 2],
+    /// Currently held face buttons: bit 0 = A, bit 1 = B, bit 2 = X, bit 3 = Y.
+    pub buttons: u8,
+    /// Face buttons newly pressed since the previous poll (so quick taps are never missed).
+    pub pressed: u8,
+    /// True while any stick, button, D-pad, or trigger is active on the controller.
+    pub active: bool,
+    /// True while at least one controller is connected.
+    pub connected: bool,
+    /// Monotonic counter incremented on every observed controller change.
+    pub revision: u16,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
     pub left: i32,

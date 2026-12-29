@@ -264,7 +264,11 @@ impl Motion {
         goal.vfx = self.effect_time;
 
         let easing = ease_pose(&mut self.pose, goal, dt);
-        let active = easing || doing.petted || doing.eating || self.fish.is_moving();
+        let active = easing
+            || doing.petted
+            || doing.eating
+            || self.fish.is_moving()
+            || controls.has_gamepad_pulse(now);
         self.ambient = doing.asleep && !active && !reduced;
         self.animating = (active || doing.asleep) && !reduced;
         self.pose
@@ -340,6 +344,17 @@ impl Motion {
         let (lift, stretch, compress) = self.posture(doing);
         let (hat_y, hat_rot, hat_scale) = self.hat_pose(doing);
         let (taps, holds) = controls.paws(now);
+        let gp_mode = controls.gamepad_mode;
+        let gp_buttons = if gp_mode {
+            controls.gamepad_buttons(now)
+        } else {
+            0
+        };
+        let gp_paw_r = if gp_mode {
+            controls.gamepad_paw_r(now)
+        } else {
+            [0., 0.]
+        };
         let mut goal = Pose {
             face: if doing.asleep || self.habits.blinking(now) || yawn {
                 Face::Closed
@@ -352,8 +367,8 @@ impl Motion {
             } else {
                 Face::Open
             },
-            keys: holds,
-            click,
+            keys: if gp_mode { 0 } else { holds },
+            click: !gp_mode && click,
             petting: doing.petted,
             asleep: doing.asleep,
             eating: doing.eating,
@@ -394,6 +409,10 @@ impl Motion {
             hat_y,
             hat_rot,
             hat_scale,
+            gamepad: if gp_mode { 1. } else { 0. },
+            stick: if gp_mode { controls.stick } else { [0.; 2] },
+            buttons: gp_buttons,
+            gp_paw_r,
             ..Pose::default()
         };
         for paw in 0..2 {
@@ -402,6 +421,16 @@ impl Motion {
                 (8., 0., 0.)
             } else if doing.waking {
                 (-3., 0., 0.)
+            } else if gp_mode {
+                if paw == 1 && gp_buttons != 0 {
+                    (2.0, -3.0, -0.09)
+                } else if paw == 0
+                    && (controls.stick[0].abs() > 0.25 || controls.stick[1].abs() > 0.25)
+                {
+                    (0.5, 0., -0.04)
+                } else {
+                    (0., 0., 0.)
+                }
             } else if paw == 1 && click {
                 (3.5, 0., -0.08)
             } else if taps & bit != 0 {
@@ -412,7 +441,11 @@ impl Motion {
             goal.paw_y[paw] = y;
             goal.rot[paw] = rot;
             goal.squish[paw] = squish;
-            goal.key_y[paw] = if holds & bit != 0 { 1.6 } else { 0. };
+            goal.key_y[paw] = if !gp_mode && holds & bit != 0 {
+                1.6
+            } else {
+                0.
+            };
         }
         goal
     }
@@ -427,6 +460,10 @@ impl Motion {
         }
         let (x, y) = if now < self.greet_until && view.buddy != 0 {
             (f32::from(view.buddy) * 1.5, 0.)
+        } else if controls.gamepad_mode
+            && (controls.stick[0].abs() > 0.1 || controls.stick[1].abs() > 0.1)
+        {
+            (controls.stick[0] * 1.6, controls.stick[1] * 0.9)
         } else if view.follow {
             let (x, y) = eye_offset(controls.cursor, view.place);
             (f32::from(x) * 0.6, f32::from(y) * 0.4)
@@ -517,5 +554,10 @@ fn ease_pose(pose: &mut Pose, goal: Pose, dt: f32) -> bool {
     ease(&mut pose.hat_y, from.hat_y, 12.);
     ease(&mut pose.hat_rot, from.hat_rot, 12.);
     ease(&mut pose.hat_scale, from.hat_scale, 12.);
+    ease(&mut pose.gamepad, from.gamepad, 9.);
+    ease(&mut pose.stick[0], from.stick[0], 42.);
+    ease(&mut pose.stick[1], from.stick[1], 42.);
+    ease(&mut pose.gp_paw_r[0], from.gp_paw_r[0], 38.);
+    ease(&mut pose.gp_paw_r[1], from.gp_paw_r[1], 38.);
     moving
 }

@@ -604,6 +604,7 @@ impl Session {
         self.hold_is_over &= self.holding;
         let down = self.holding && !self.hold_is_over;
         self.controls.hold_button(down, now);
+        self.controls.gamepad(self.input.gamepad_state(), now);
         self.controls.settle(now);
     }
 

@@ -763,6 +763,300 @@ fn render_reference() {
     sheet.save_png("target/gear.png").unwrap();
 }
 
+fn render_gamepad_preview(bold: &Font, regular: &Font) {
+    const SCALE: f32 = 2.0;
+    let cw = ART_W * SCALE;
+    let ch = ART_H * SCALE;
+    let cols = 4;
+    let rows = 3;
+    let pad = 24.0f32;
+    let gap = 16.0f32;
+    let card_w = cw + 24.0;
+    let card_h = ch + 46.0;
+    let header_h = 54.0f32;
+    let w = (pad * 2.0 + cols as f32 * card_w + (cols - 1) as f32 * gap).round() as u32;
+    let h = (pad * 2.0 + header_h + rows as f32 * card_h + (rows - 1) as f32 * gap).round() as u32;
+
+    let mut sheet = Pixmap::new(w, h).unwrap();
+    fill_rrect(&mut sheet, 0.0, 0.0, w as f32, h as f32, 24.0, BG);
+    draw_text(
+        &mut sheet,
+        bold,
+        "Xbox White Gamepad Preview",
+        pad,
+        pad,
+        24.0,
+        WHITE,
+    );
+    draw_text(
+        &mut sheet,
+        regular,
+        "Tilted face-up Xbox controller: 1 analog stick + 4 ABXY buttons + keyboard swap",
+        pad,
+        pad + 30.0,
+        14.0,
+        MUTED,
+    );
+
+    let gp_idle = Pose {
+        gamepad: 1.0,
+        ..Default::default()
+    };
+    let cases: [(&str, &str, CatOutfit, Pose); 12] = [
+        // Row 1: Cats holding the white Xbox controller
+        (
+            "bongo_classic",
+            "Mochi (Idle)",
+            outfit(["sprout", "", "", ""]),
+            gp_idle,
+        ),
+        (
+            "popcat",
+            "Ginger (Idle)",
+            outfit(["tangerine", "", "", ""]),
+            gp_idle,
+        ),
+        (
+            "smudge_table",
+            "Shadow (Idle)",
+            outfit(["wizard", "", "", ""]),
+            gp_idle,
+        ),
+        (
+            "catjam",
+            "Oreo (Idle)",
+            outfit(["headphones", "", "", ""]),
+            gp_idle,
+        ),
+        // Row 2: Live inputs (Left stick + A/B/X/Y)
+        (
+            "bongo_classic",
+            "Stick Up-Left + Y",
+            outfit(["sprout", "", "", ""]),
+            Pose {
+                gamepad: 1.0,
+                stick: [-0.85, -0.75],
+                buttons: 1 << 3,
+                gp_paw_r: [-10.0, 4.0],
+                squish: [0.0, -0.09],
+                ..Default::default()
+            },
+        ),
+        (
+            "bongo_classic",
+            "Stick Left + X",
+            outfit(["sprout", "", "", ""]),
+            Pose {
+                gamepad: 1.0,
+                stick: [-1.0, 0.0],
+                buttons: 1 << 2,
+                gp_paw_r: [-17.0, 7.0],
+                squish: [0.0, -0.09],
+                ..Default::default()
+            },
+        ),
+        (
+            "bongo_classic",
+            "Stick Right + B",
+            outfit(["sprout", "", "", ""]),
+            Pose {
+                gamepad: 1.0,
+                stick: [1.0, 0.0],
+                buttons: 1 << 1,
+                gp_paw_r: [-3.5, 7.0],
+                squish: [0.0, -0.09],
+                ..Default::default()
+            },
+        ),
+        (
+            "bongo_classic",
+            "Stick Down-Right + A",
+            outfit(["sprout", "", "", ""]),
+            Pose {
+                gamepad: 1.0,
+                stick: [0.8, 0.8],
+                buttons: 1 << 0,
+                gp_paw_r: [-10.0, 10.5],
+                squish: [0.0, -0.09],
+                ..Default::default()
+            },
+        ),
+        // Row 3: Swap transition (Stow keyboard -> Pull out Xbox controller)
+        (
+            "bongo_classic",
+            "Swap 0% (Keyboard)",
+            outfit(["sprout", "", "", ""]),
+            Pose::default(),
+        ),
+        (
+            "bongo_classic",
+            "Swap 28% (Stow KB)",
+            outfit(["sprout", "", "", ""]),
+            Pose {
+                gamepad: 0.28,
+                ..Default::default()
+            },
+        ),
+        (
+            "bongo_classic",
+            "Swap 66% (Pull Out)",
+            outfit(["sprout", "", "", ""]),
+            Pose {
+                gamepad: 0.66,
+                ..Default::default()
+            },
+        ),
+        (
+            "bongo_classic",
+            "Swap 100% (Ready!)",
+            outfit(["sprout", "", "", ""]),
+            gp_idle,
+        ),
+    ];
+
+    for (i, (cat, label, gear, pose)) in cases.iter().enumerate() {
+        let col = (i % cols) as f32;
+        let row = (i / cols) as f32;
+        let x = pad + col * (card_w + gap);
+        let y = pad + header_h + row * (card_h + gap);
+        card(&mut sheet, x, y, card_w, card_h, 16.0);
+
+        let mut painter = Painter::new(cw as u32, ch as u32);
+        painter.draw(cat, gear, *pose, None);
+        paste(&mut sheet, &painter.pixels, x + 12.0, y + 6.0);
+
+        let lw = measure(bold, label, 15.0);
+        draw_text(
+            &mut sheet,
+            bold,
+            label,
+            x + (card_w - lw) * 0.5,
+            y + ch + 14.0,
+            15.0,
+            PINK,
+        );
+    }
+
+    sheet.save_png("target/gamepad_preview.png").unwrap();
+
+    // Also render a large 4x closeup of Mochi on a light background for crisp pixel QA.
+    let (lw, lh) = ((ART_W * 4.0) as u32, (ART_H * 4.0) as u32);
+    let mut closeup = Pixmap::new(lw * 2, lh).unwrap();
+    closeup.fill(Color::from_rgba8(0xf4, 0xf1, 0xf8, 255));
+    for (i, pose) in [
+        gp_idle,
+        Pose {
+            gamepad: 1.0,
+            stick: [0.85, -0.6],
+            buttons: (1 << 0) | (1 << 3),
+            gp_paw_r: [-10.0, 6.5],
+            squish: [0.0, -0.09],
+            ..Default::default()
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut painter = Painter::new(lw, lh);
+        painter.draw("bongo_classic", &CatOutfit::default(), pose, None);
+        paste(&mut closeup, &painter.pixels, i as f32 * lw as f32, 0.0);
+    }
+    closeup.save_png("target/gamepad_closeup.png").unwrap();
+
+    // 8-direction 360° spin proof sheet (every 45° around the full circle).
+    let (sw, sh) = ((ART_W * 2.0) as u32, (ART_H * 2.0) as u32);
+    let mut spin_sheet = Pixmap::new(sw * 4, sh * 2).unwrap();
+    spin_sheet.fill(Color::from_rgba8(BG[0], BG[1], BG[2], 255));
+    let dirs = [
+        ("Up (0°)", 0.0f32, -1.0f32),
+        ("Up-Right (45°)", 0.707, -0.707),
+        ("Right (90°)", 1.0, 0.0),
+        ("Down-Right (135°)", 0.707, 0.707),
+        ("Down (180°)", 0.0, 1.0),
+        ("Down-Left (225°)", -0.707, 0.707),
+        ("Left (270°)", -1.0, 0.0),
+        ("Up-Left (315°)", -0.707, -0.707),
+    ];
+    for (i, (label, sx, sy)) in dirs.iter().enumerate() {
+        let mut painter = Painter::new(sw, sh);
+        painter.draw(
+            "bongo_classic",
+            &outfit(["sprout", "", "", ""]),
+            Pose {
+                gamepad: 1.0,
+                stick: [*sx, *sy],
+                ..Default::default()
+            },
+            None,
+        );
+        let x = (i % 4) as f32 * sw as f32;
+        let y = (i / 4) as f32 * sh as f32;
+        paste(&mut spin_sheet, &painter.pixels, x, y);
+        let lw = measure(bold, label, 14.0);
+        draw_text(
+            &mut spin_sheet,
+            bold,
+            label,
+            x + (sw as f32 - lw) * 0.5,
+            y + 10.0,
+            14.0,
+            PINK,
+        );
+    }
+    spin_sheet.save_png("target/gamepad_360.png").unwrap();
+
+    // Smooth animated GIF: stow KB -> pull out gamepad -> full 360° stick spin + Y/X/B/A taps -> back to KB.
+    let (gw, gh) = ((ART_W * 2.0) as u32, (ART_H * 2.0) as u32);
+    let mut frames = Vec::new();
+    let mut painter = Painter::new(gw, gh);
+    let outfit_sprout = outfit(["sprout", "", "", ""]);
+    for frame in 0..90 {
+        let t = frame as f32;
+        let (gp, stick, buttons, gp_paw_r, squish_r) = if frame < 14 {
+            // Stow KB -> pull out Xbox controller
+            let u = t / 13.0;
+            (u, [0., 0.], 0u8, [0., 0.], 0.)
+        } else if frame < 68 {
+            // Full smooth 360° spin (1.5 circles) while tapping Y -> B -> A -> X
+            let u = (t - 14.0) / 54.0;
+            let a = u * std::f32::consts::TAU * 1.5;
+            let stick = [a.cos(), a.sin()];
+            let step = (frame - 14) % 16;
+            let (btn, paw, sq) = if step < 6 {
+                match ((frame - 14) / 16) % 4 {
+                    0 => (1 << 3, [-10.0, 3.5], -0.09),
+                    1 => (1 << 1, [-3.5, 6.5], -0.09),
+                    2 => (1 << 0, [-10.0, 10.0], -0.09),
+                    _ => (1 << 2, [-17.5, 6.5], -0.09),
+                }
+            } else {
+                (0, [0., 0.], 0.)
+            };
+            (1.0, stick, btn, paw, sq)
+        } else if frame < 82 {
+            // Stow Xbox controller -> pull KB back out
+            let u = 1.0 - (t - 68.0) / 13.0;
+            (u.clamp(0., 1.), [0., 0.], 0u8, [0., 0.], 0.)
+        } else {
+            (0.0, [0., 0.], 0u8, [0., 0.], 0.)
+        };
+        let pose = Pose {
+            gamepad: gp,
+            stick,
+            buttons,
+            gp_paw_r,
+            squish: [0., squish_r],
+            ..Default::default()
+        };
+        painter.draw("bongo_classic", &outfit_sprout, pose, None);
+        let mut pm = Pixmap::new(gw, gh).unwrap();
+        pm.fill(Color::from_rgba8(BG[0], BG[1], BG[2], 255));
+        paste(&mut pm, &painter.pixels, 0., 0.);
+        frames.push(pm);
+    }
+    save_gif("target/gamepad_spin.gif", &frames, 4);
+}
+
 fn render_app_icons() {
     let svg = include_str!("../assets/icon.svg");
     let tree = resvg::usvg::Tree::from_str(svg, &Default::default()).unwrap();
@@ -791,6 +1085,13 @@ fn main() {
         Some("reference") => {
             render_reference();
             println!("Made target/reference.png and target/gear.png");
+            return;
+        }
+        Some("gamepad") => {
+            render_gamepad_preview(&bold, &regular);
+            println!(
+                "Made target/gamepad_preview.png, target/gamepad_closeup.png, target/gamepad_360.png and target/gamepad_spin.gif"
+            );
             return;
         }
         _ => {}

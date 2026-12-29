@@ -841,6 +841,10 @@ impl LinuxInputHook {
         (count, to_logical(at))
     }
 
+    pub fn gamepad_state(&self) -> super::GamepadState {
+        super::GamepadState::default()
+    }
+
     pub fn shutdown(&self) {
         self.shared.running.store(false, Ordering::Release);
         if let Ok(mut guard) = self.thread.lock() {

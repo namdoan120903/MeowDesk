@@ -9,13 +9,18 @@ use std::{
     ptr::{null, null_mut},
 };
 
-use windows_sys::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::{
     GetRawInputBuffer,
     KeyboardAndMouse::{GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_LBUTTON, VK_PACKET, VK_RBUTTON},
-    RegisterRawInputDevices, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK,
-    RIM_TYPEMOUSE,
+    RegisterRawInputDevices,
+    XboxController::{
+        XInputGetState, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE,
+        XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE, XINPUT_GAMEPAD_TRIGGER_THRESHOLD, XINPUT_GAMEPAD_X,
+        XINPUT_GAMEPAD_Y, XINPUT_STATE, XUSER_MAX_COUNT,
+    },
+    RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIM_TYPEMOUSE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
@@ -28,13 +33,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::input::{KeyTracker, Paw, SharedInput};
-use super::TapKind;
+use super::{GamepadState, TapKind};
 use crate::domain::types::InputDelta;
 
 struct HookShared {
     input: SharedInput,
     ui_thread: u32,
     waiting: AtomicBool,
+    stop: AtomicBool,
 }
 
 impl HookShared {
@@ -287,6 +293,181 @@ unsafe fn run_mouse_thread(shared: &HookShared) {
     }
 }
 
+/// Polling intervals for XInput controllers: fast when active, gentle when idle, sleepy when unplugged.
+const GAMEPAD_ACTIVE_POLL: Duration = Duration::from_millis(8);
+const GAMEPAD_IDLE_POLL: Duration = Duration::from_millis(16);
+const GAMEPAD_SCAN_STEP: Duration = Duration::from_millis(50);
+/// How many `GAMEPAD_SCAN_STEP` slices to wait between hot-plug checks when no gamepad is connected.
+const GAMEPAD_SCAN_SLICES: u32 = 10;
+
+/// How often to rescan all 4 XInput slots for another active controller when one is already
+/// connected, avoiding expensive disconnected-slot queries on every 8-16ms poll.
+const GAMEPAD_RESCAN_MS: u64 = 500;
+
+/// Normalizes a raw XInput thumbstick `(x, y)` into `[-1.0, 1.0]` with a circular radial deadzone.
+/// Negates `y` so `+y` points down, matching screen and art coordinates.
+fn normalize_stick(raw_x: i16, raw_y: i16, deadzone: f32) -> [f32; 2] {
+    let x = f32::from(raw_x);
+    let y = -f32::from(raw_y);
+    let mag = (x * x + y * y).sqrt();
+    if mag <= deadzone {
+        return [0., 0.];
+    }
+    let norm = ((mag - deadzone) / (32_767. - deadzone)).min(1.);
+    [x / mag * norm, y / mag * norm]
+}
+
+fn face_buttons(w_buttons: u16) -> u8 {
+    let mut mask = 0u8;
+    if w_buttons & XINPUT_GAMEPAD_A != 0 {
+        mask |= 1 << 0;
+    }
+    if w_buttons & XINPUT_GAMEPAD_B != 0 {
+        mask |= 1 << 1;
+    }
+    if w_buttons & XINPUT_GAMEPAD_X != 0 {
+        mask |= 1 << 2;
+    }
+    if w_buttons & XINPUT_GAMEPAD_Y != 0 {
+        mask |= 1 << 3;
+    }
+    mask
+}
+
+fn is_gamepad_busy(gp: &windows_sys::Win32::UI::Input::XboxController::XINPUT_GAMEPAD) -> bool {
+    let left_dz = XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE as f32;
+    let right_dz = XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE as f32;
+    let trig_dz = XINPUT_GAMEPAD_TRIGGER_THRESHOLD as u8;
+    gp.wButtons != 0
+        || normalize_stick(gp.sThumbLX, gp.sThumbLY, left_dz) != [0., 0.]
+        || normalize_stick(gp.sThumbRX, gp.sThumbRY, right_dz) != [0., 0.]
+        || gp.bLeftTrigger > trig_dz
+        || gp.bRightTrigger > trig_dz
+}
+
+/// Polls connected XInput (Xbox) controllers on a lightweight background thread.
+fn run_gamepad_thread(shared: &HookShared) {
+    let left_dz = XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE as f32;
+
+    let mut active_slot: Option<u32> = None;
+    let mut prev_connected = false;
+    let mut prev_buttons = 0u8;
+    let mut prev_w_buttons = 0u16;
+    let mut prev_stick = [0i16; 2];
+    let mut prev_active = false;
+    let mut last_activity_ms = 0u64;
+    let mut last_scan_ms = 0u64;
+
+    while !shared.stop.load(Ordering::Acquire) {
+        let now = shared.input.now_ms();
+        let mut chosen: Option<(u32, XINPUT_STATE)> = None;
+
+        // Fast path: poll only the known connected slot to avoid expensive HID probes on empty slots.
+        if let Some(slot) = active_slot {
+            // SAFETY: `XINPUT_STATE` is a plain C struct where all-zero is valid.
+            let mut state: XINPUT_STATE = unsafe { zeroed() };
+            // SAFETY: `state` is a valid aligned `XINPUT_STATE` local.
+            if unsafe { XInputGetState(slot, &mut state) } == ERROR_SUCCESS {
+                chosen = Some((slot, state));
+            } else {
+                active_slot = None;
+            }
+        }
+
+        // Rescan all 4 slots when no controller is active, or periodically (~500ms) while idle
+        // so a player picking up a controller on another slot is picked up cleanly.
+        let need_scan = chosen.is_none()
+            || (!chosen
+                .as_ref()
+                .is_some_and(|(_, s)| is_gamepad_busy(&s.Gamepad))
+                && now.saturating_sub(last_scan_ms) >= GAMEPAD_RESCAN_MS);
+        if need_scan {
+            last_scan_ms = now;
+            let mut first_connected = chosen;
+            for slot in 0..XUSER_MAX_COUNT {
+                if chosen.as_ref().is_some_and(|(s, _)| *s == slot) {
+                    continue;
+                }
+                // SAFETY: `XINPUT_STATE` is a plain C struct where all-zero is valid.
+                let mut state: XINPUT_STATE = unsafe { zeroed() };
+                // SAFETY: `state` is a valid aligned `XINPUT_STATE` local.
+                if unsafe { XInputGetState(slot, &mut state) } != ERROR_SUCCESS {
+                    continue;
+                }
+                if first_connected.is_none() {
+                    first_connected = Some((slot, state));
+                }
+                if is_gamepad_busy(&state.Gamepad) {
+                    chosen = Some((slot, state));
+                    break;
+                }
+            }
+            chosen = chosen.or(first_connected);
+        }
+
+        if let Some((slot, state)) = chosen {
+            if active_slot != Some(slot) {
+                active_slot = Some(slot);
+                prev_w_buttons = 0;
+            }
+            let gp = state.Gamepad;
+            let stick = normalize_stick(gp.sThumbLX, gp.sThumbLY, left_dz);
+            let buttons = face_buttons(gp.wButtons);
+            let active = is_gamepad_busy(&gp);
+            let q_stick = [
+                (stick[0] * 10_000.).round() as i16,
+                (stick[1] * 10_000.).round() as i16,
+            ];
+            let newly_pressed = buttons & !prev_buttons;
+            let any_new_btn = (gp.wButtons & !prev_w_buttons).count_ones();
+            prev_w_buttons = gp.wButtons;
+            let stick_moved = q_stick != prev_stick;
+            let changed = !prev_connected
+                || buttons != prev_buttons
+                || stick_moved
+                || active != prev_active
+                || any_new_btn > 0;
+            if active || changed {
+                last_activity_ms = now;
+            }
+            if changed {
+                shared
+                    .input
+                    .set_gamepad(stick, buttons, newly_pressed, active, true, any_new_btn);
+                shared.notify_ui();
+                prev_connected = true;
+                prev_buttons = buttons;
+                prev_stick = q_stick;
+                prev_active = active;
+            }
+            let sleep_for = if active || now.saturating_sub(last_activity_ms) < 2_000 {
+                GAMEPAD_ACTIVE_POLL
+            } else {
+                GAMEPAD_IDLE_POLL
+            };
+            thread::sleep(sleep_for);
+        } else {
+            active_slot = None;
+            if prev_connected {
+                shared.input.set_gamepad([0., 0.], 0, 0, false, false, 0);
+                shared.notify_ui();
+                prev_connected = false;
+                prev_buttons = 0;
+                prev_w_buttons = 0;
+                prev_stick = [0, 0];
+                prev_active = false;
+            }
+            // Sleep in short slices so shutdown joins promptly while scanning only every ~500ms.
+            for _ in 0..GAMEPAD_SCAN_SLICES {
+                if shared.stop.load(Ordering::Acquire) {
+                    return;
+                }
+                thread::sleep(GAMEPAD_SCAN_STEP);
+            }
+        }
+    }
+}
+
 pub struct Win32InputHook {
     shared: Arc<HookShared>,
     /// The keyboard hook thread and the mouse thread. They are separate so that
@@ -326,9 +507,11 @@ impl Win32InputHook {
                     // SAFETY: no preconditions.
                     ui_thread: unsafe { GetCurrentThreadId() },
                     waiting: AtomicBool::new(false),
+                    stop: AtomicBool::new(false),
                 })
             })
             .clone();
+        shared.stop.store(false, Ordering::Release);
 
         // SAFETY: the hook is a static function, and this thread removes it before it ends.
         let keyboard = spawn_input_thread("win32-keyboard-hook", || unsafe {
@@ -347,10 +530,14 @@ impl Win32InputHook {
         let mouse = spawn_input_thread("win32-mouse-input", move || unsafe {
             run_mouse_thread(&for_mouse)
         });
+        let for_gamepad = shared.clone();
+        let gamepad = spawn_input_thread("win32-gamepad-input", move || {
+            run_gamepad_thread(&for_gamepad)
+        });
 
         Self {
             shared,
-            threads: Mutex::new(vec![keyboard, mouse]),
+            threads: Mutex::new(vec![keyboard, mouse, gamepad]),
         }
     }
 
@@ -386,7 +573,12 @@ impl Win32InputHook {
         self.shared.input.last_right_click()
     }
 
+    pub fn gamepad_state(&self) -> GamepadState {
+        self.shared.input.gamepad_state()
+    }
+
     pub fn shutdown(&self) {
+        self.shared.stop.store(true, Ordering::Release);
         let Ok(mut threads) = self.threads.lock() else {
             return;
         };
@@ -395,6 +587,9 @@ impl Win32InputHook {
             unsafe { PostThreadMessageW(id, WM_QUIT, 0, 0) };
             let _ = handle.join();
         }
+        self.shared
+            .input
+            .set_gamepad([0., 0.], 0, 0, false, false, 0);
     }
 }
 
@@ -446,5 +641,19 @@ mod tests {
         assert!(is_correction(&key(packet, LLKHF_INJECTED)));
         assert!(!is_correction(&key(back, 0)));
         assert!(!is_correction(&key(a, LLKHF_INJECTED)));
+    }
+
+    #[test]
+    fn thumbstick_deadzone_is_radial_and_flips_y_downward() {
+        let dz = XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE as f32;
+        assert_eq!(normalize_stick(3000, -3000, dz), [0., 0.]);
+        let up = normalize_stick(0, 32_767, dz);
+        assert!(up[0].abs() < 1e-4 && (up[1] + 1.).abs() < 1e-4);
+        let right = normalize_stick(32_767, 0, dz);
+        assert!((right[0] - 1.).abs() < 1e-4 && right[1].abs() < 1e-4);
+        let diag = normalize_stick(23_170, 23_170, dz);
+        let mag = (diag[0] * diag[0] + diag[1] * diag[1]).sqrt();
+        assert!(mag > 0.99 && mag <= 1.001);
+        assert!(diag[0] > 0.69 && diag[1] < -0.69);
     }
 }

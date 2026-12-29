@@ -76,16 +76,24 @@ pub struct Pose {
     pub fish_scale: f32,
     /// How long the hearts or "z" have been floating, in seconds.
     pub vfx: f32,
+    /// Blend from keyboard/mouse (0) to the tilted-up white Xbox gamepad (1).
+    pub gamepad: f32,
+    /// Left analog stick deflection in [-1, 1] for (x, y). +x right, +y down.
+    pub stick: [f32; 2],
+    /// Pressed Xbox face buttons: bit 0 = A, 1 = B, 2 = X, 3 = Y.
+    pub buttons: u8,
+    /// Right paw reach toward the active face button(s), in art units.
+    pub gp_paw_r: [f32; 2],
 }
 
 /// The values of a pose, grouped by how much each may differ without being noticed.
 #[derive(PartialEq)]
 struct Parts {
-    exact: (Face, u8, [bool; 5]),
-    lengths: [f32; 16],
+    exact: (Face, u8, u8, [bool; 5]),
+    lengths: [f32; 18],
     angles: [f32; 8],
     scales: [f32; 7],
-    amounts: [f32; 5],
+    amounts: [f32; 8],
 }
 
 impl Pose {
@@ -144,12 +152,37 @@ impl Pose {
             fish_rot,
             fish_scale,
             vfx,
+            gamepad,
+            stick,
+            buttons,
+            gp_paw_r,
         } = *self;
         Parts {
-            exact: (face, keys, [click, petting, asleep, eating, fish_visible]),
+            exact: (
+                face,
+                keys,
+                buttons,
+                [click, petting, asleep, eating, fish_visible],
+            ),
             lengths: [
-                travel, travel_y, dx, dy, lift, look, look_y, paw_y[0], paw_y[1], key_y[0],
-                key_y[1], purr, hat_y, fish_x, fish_y, wheel,
+                travel,
+                travel_y,
+                dx,
+                dy,
+                lift,
+                look,
+                look_y,
+                paw_y[0],
+                paw_y[1],
+                key_y[0],
+                key_y[1],
+                purr,
+                hat_y,
+                fish_x,
+                fish_y,
+                wheel,
+                gp_paw_r[0],
+                gp_paw_r[1],
             ],
             angles: [
                 ears[0], ears[1], tail, tilt, rot[0], rot[1], hat_rot, fish_rot,
@@ -157,7 +190,7 @@ impl Pose {
             scales: [
                 tail_scale, squish[0], squish[1], stretch, compress, hat_scale, fish_scale,
             ],
-            amounts: [blush, mouth, yawn, blep, vfx],
+            amounts: [blush, mouth, yawn, blep, vfx, gamepad, stick[0], stick[1]],
         }
     }
 }
