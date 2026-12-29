@@ -61,20 +61,20 @@ The downloads are not code-signed, so your system may warn you the first time. Y
 **macOS** — extract the file, then run this in its folder:
 
 ```bash
-xattr -d com.apple.quarantine meodesk   # skip if it says "No such xattr"
-./meodesk
+xattr -dr com.apple.quarantine MeowDesk.app
+open MeowDesk.app
 ```
 
-Allow it in **System Settings → Privacy & Security → Input Monitoring** (and **Accessibility** if asked), then open it again so the cats can react to your typing.
+Allow MeowDesk in **System Settings → Privacy & Security → Input Monitoring** so the cats can react to your typing. If they still do not, quit MeowDesk from the menu bar and open it again. After an update, you may have to remove MeowDesk from that list and allow it again.
 
-**Ubuntu** — extract the file, then run:
+**Ubuntu** — extract the file, then run `./meodesk` in its folder. There is nothing to install.
 
-```bash
-sudo apt install -y libayatana-appindicator3-1   # needed for the tray icon
-./meodesk
-```
+On a Wayland session (the default on Ubuntu), an app cannot notice typing in most other apps. To let the cats react to all of it, choose one:
 
-The cats read input through X11. On a Wayland session they may not react to typing in other apps.
+- Pick **Ubuntu on Xorg** on the login screen, if your version still has it.
+- Or run `sudo usermod -aG input $USER`, then restart the computer. This lets **every** program that you run read your keyboard, not only MeowDesk, so only do it if you are fine with that. To undo it, run `sudo gpasswd -d $USER input` and restart. On desktops that report a locked screen, such as GNOME and KDE, MeowDesk stops listening about a second after you lock it.
+
+If you turned on click-through and see no tray icon to turn it off, start MeowDesk once more.
 
 ### Controls
 
@@ -109,8 +109,8 @@ You need [Rust](https://rustup.rs) 1.92 or newer.
 # Windows / macOS
 cargo run --release --locked
 
-# Ubuntu (install GTK3 + AppIndicator + X11 headers once)
-sudo apt install -y libgtk-3-dev libayatana-appindicator3-dev libx11-dev pkg-config
+# Ubuntu (install GTK3 + X11 headers once)
+sudo apt install -y libgtk-3-dev libx11-dev libxi-dev pkg-config
 cargo run --release --locked
 ```
 

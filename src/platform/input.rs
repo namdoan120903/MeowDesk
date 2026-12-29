@@ -194,9 +194,14 @@ impl SharedInput {
     }
 
     pub fn right_clicked(&self, at: (i32, i32)) {
+        self.right_click_was_at(at);
+        self.clicked();
+    }
+
+    /// Tells where a right-click was that is counted elsewhere.
+    pub fn right_click_was_at(&self, at: (i32, i32)) {
         store(&self.right_click, at);
         self.right_clicks.fetch_add(1, Ordering::Release);
-        self.clicked();
     }
 
     pub fn scrolled(&self) -> bool {

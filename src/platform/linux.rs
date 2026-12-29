@@ -1,52 +1,67 @@
-use std::ffi::{c_ulong, CString};
-use std::io;
+use std::ffi::{c_int, c_ulong, CString};
+use std::fs::File;
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk::gdk::prelude::MonitorExt;
-use x11::xlib;
+use gtk::gio::{self, prelude::DBusProxyExt};
+use gtk::prelude::GtkSettingsExt;
+use x11::{xinput2, xlib};
 
 use super::focus_rules::app_use;
 use super::input::{KeyTracker, Paw, SharedInput};
 use super::{Rect, TapKind};
 use crate::domain::types::{AppUse, InputDelta, SmartFocusConsent};
 
-/// How often the keyboard and the pointer are read.
-const POLL_EVERY: Duration = Duration::from_millis(16);
+/// How often new events of the keyboard and the mouse are fetched. None get lost in between.
+const POLL_EVERY: Duration = Duration::from_millis(8);
+
+/// Call this before the first window. Wayland does not let an app place its windows, keep them
+/// on top, or see the pointer, so there the app runs through XWayland, which does.
+pub fn prefer_x11() {
+    gtk::gdk::set_allowed_backends("x11,*");
+}
+
+fn is_wayland_session() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|name| !name.is_empty())
+}
+
+/// Whether the user wants animations, from the accessibility settings.
+pub fn animations_enabled() -> bool {
+    gtk::Settings::default().is_none_or(|s| s.is_gtk_enable_animations())
+}
+
+fn work_area_of(monitor: &gtk::gdk::Monitor) -> Option<Rect> {
+    let area = monitor.workarea();
+    let (x, y) = (area.x(), area.y());
+    (area.width() > 0 && area.height() > 0)
+        .then(|| Rect::new(x, y, x + area.width(), y + area.height()))
+}
 
 pub fn query_primary_work_area() -> Option<Rect> {
-    // Prefer GDK primary monitor workarea (works on both X11 and Wayland once GTK is initialized).
-    if let Some(display) = gtk::gdk::Display::default() {
-        let monitor = display.primary_monitor().or_else(|| display.monitor(0));
-        if let Some(mon) = monitor {
-            let wa = mon.workarea();
-            if wa.width() > 0 && wa.height() > 0 {
-                return Some(Rect::new(
-                    wa.x(),
-                    wa.y(),
-                    wa.x() + wa.width(),
-                    wa.y() + wa.height(),
-                ));
-            }
-        }
-    }
-    // Without GDK, use the whole X11 screen.
-    with_display(|dpy| {
-        // SAFETY: the connection is open.
-        let (w, h) = unsafe {
-            let screen = xlib::XDefaultScreen(dpy);
-            (
-                xlib::XDisplayWidth(dpy, screen),
-                xlib::XDisplayHeight(dpy, screen),
-            )
-        };
-        (w > 0 && h > 0).then(|| Rect::new(0, 0, w, h))
-    })?
+    let display = gtk::gdk::Display::default()?;
+    let monitor = display.primary_monitor().or_else(|| display.monitor(0))?;
+    work_area_of(&monitor)
+}
+
+/// The usable area of the monitor under the center of `r`, or `None` when it was unplugged.
+pub fn work_area_near(r: Rect) -> Option<Rect> {
+    let display = gtk::gdk::Display::default()?;
+    (0..display.n_monitors())
+        .filter_map(|i| display.monitor(i))
+        .find(|monitor| {
+            let g = monitor.geometry();
+            let whole = Rect::new(g.x(), g.y(), g.x() + g.width(), g.y() + g.height());
+            r.is_centered_in(&whole)
+        })
+        .and_then(|monitor| work_area_of(&monitor))
 }
 
 /// The user's Pictures folder.
@@ -301,18 +316,18 @@ struct HookShared {
     left_button: AtomicBool,
 }
 
-/// Compares the state of the keyboard and the pointer with the last one. This needs no
-/// permission, unlike reading the input devices.
-struct Poller {
+/// Hears every key, button and wheel step from the X server, whichever window they go to. This
+/// needs no permission.
+struct Listener {
     dpy: *mut xlib::Display,
     root: xlib::Window,
-    keys: [u8; 32],
+    /// The number that marks events of the input extension.
+    extension: c_int,
     tracker: KeyTracker,
-    /// The buttons that were down. `None` until the pointer was seen once.
-    buttons: Option<u32>,
+    seen_pointer: bool,
 }
 
-impl Poller {
+impl Listener {
     fn open() -> Option<Self> {
         // SAFETY: only this value uses the connection, and it closes it when dropped.
         let (dpy, root) = unsafe {
@@ -322,49 +337,95 @@ impl Poller {
             }
             (dpy, xlib::XDefaultRootWindow(dpy))
         };
-        let mut poller = Self {
+        // From here on, dropping it closes the connection.
+        let mut listener = Self {
             dpy,
             root,
-            keys: [0; 32],
+            extension: 0,
             tracker: KeyTracker::new(),
-            buttons: None,
+            seen_pointer: false,
         };
-        poller.keys = poller.pressed_keys();
-        Some(poller)
+        let (mut event, mut error, mut major, mut minor) = (0, 0, 2, 2);
+        let mut mask = [0_u8; 4];
+        for kind in [
+            xinput2::XI_RawKeyPress,
+            xinput2::XI_RawKeyRelease,
+            xinput2::XI_RawButtonPress,
+        ] {
+            mask[kind as usize / 8] |= 1 << (kind % 8);
+        }
+        let mut wanted = xinput2::XIEventMask {
+            deviceid: xinput2::XIAllMasterDevices,
+            mask_len: mask.len() as c_int,
+            mask: mask.as_mut_ptr(),
+        };
+        // SAFETY: the connection is open, and all pointers are to live locals.
+        let is_ready = unsafe {
+            xlib::XQueryExtension(
+                dpy,
+                c"XInputExtension".as_ptr(),
+                &mut listener.extension,
+                &mut event,
+                &mut error,
+            ) != 0
+                && xinput2::XIQueryVersion(dpy, &mut major, &mut minor) == 0
+                && xinput2::XISelectEvents(dpy, root, &mut wanted, 1) == 0
+        };
+        is_ready.then_some(listener)
     }
 
-    /// One bit for each keycode.
-    fn pressed_keys(&self) -> [u8; 32] {
-        let mut keys = [0_u8; 32];
-        // SAFETY: the connection is open, and Xlib fills exactly 32 bytes.
-        unsafe { xlib::XQueryKeymap(self.dpy, keys.as_mut_ptr().cast()) };
-        keys
-    }
-
-    fn poll_keys(&mut self, input: &SharedInput) {
-        let now = input.now_ms();
-        let keys = self.pressed_keys();
-        let before = std::mem::replace(&mut self.keys, keys);
-        for code in 0..256_usize {
-            let is_down = |keys: &[u8; 32]| keys[code / 8] >> (code % 8) & 1 != 0;
-            let key = code as u32;
-            match (is_down(&before), is_down(&keys)) {
-                (false, true) => {
-                    if let Some(tap) = self.tracker.press(key, paw_for_key(key), now) {
-                        input.key_pressed(tap);
-                    }
+    /// Handles what happened since the last call. `devices` were read before, so what they told
+    /// is not counted again.
+    fn read_events(&mut self, input: &SharedInput, devices: Option<&Devices>) {
+        // SAFETY: the connection is open. The data of an event is read only between getting and
+        // freeing it, and only as the type that its number stands for.
+        unsafe {
+            while xlib::XPending(self.dpy) > 0 {
+                let mut event: xlib::XEvent = std::mem::zeroed();
+                xlib::XNextEvent(self.dpy, &mut event);
+                if event.get_type() != xlib::GenericEvent {
+                    continue;
                 }
-                (true, false) => {
-                    if let Some(lift) = self.tracker.release(key, now) {
-                        input.key_released(lift);
-                    }
+                let cookie = &mut event.generic_event_cookie;
+                if cookie.extension != self.extension || xlib::XGetEventData(self.dpy, cookie) == 0
+                {
+                    continue;
                 }
-                _ => {}
+                let kind = cookie.evtype;
+                let detail = (*cookie.data.cast::<xinput2::XIRawEvent>()).detail;
+                xlib::XFreeEventData(self.dpy, cookie);
+                let is_known = devices.is_some_and(|d| d.told(kind, detail));
+                if !is_known {
+                    self.handle(kind, detail, input);
+                } else if (kind, detail) == (xinput2::XI_RawButtonPress, 3) {
+                    // Only X11 knows where it was.
+                    input.right_click_was_at(input.cursor());
+                }
             }
         }
     }
 
-    fn poll_pointer(&mut self, shared: &HookShared) {
+    fn handle(&mut self, kind: c_int, detail: c_int, input: &SharedInput) {
+        match kind {
+            xinput2::XI_RawKeyPress => press(&mut self.tracker, detail as u32, input),
+            xinput2::XI_RawKeyRelease => release(&mut self.tracker, detail as u32, input),
+            xinput2::XI_RawButtonPress => match detail {
+                1 => {
+                    input.clicked();
+                }
+                3 => input.right_clicked(input.cursor()),
+                // The wheel, up and down.
+                4 | 5 => {
+                    input.scrolled();
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    /// Reads where the pointer is, and what is held down.
+    fn read_pointer(&mut self, shared: &HookShared, devices: Option<&Devices>) {
         let (mut root, mut child) = (0, 0);
         let (mut x, mut y, mut window_x, mut window_y, mut mask) = (0, 0, 0, 0, 0);
         // SAFETY: the connection is open, and all pointers are to live locals.
@@ -385,35 +446,262 @@ impl Poller {
             return;
         }
         let is_down = |button| mask & button != 0;
+        shared.ctrl.store(
+            is_down(xlib::ControlMask) || devices.is_some_and(Devices::ctrl_held),
+            Ordering::Relaxed,
+        );
+        if std::mem::replace(&mut self.seen_pointer, true) {
+            shared.input.moved_to((x, y));
+        } else {
+            shared.input.start_at((x, y));
+        }
+        // Comes after the position, so that a release is never seen with an older one.
         shared
             .left_button
-            .store(is_down(xlib::Button1Mask), Ordering::Relaxed);
-        shared
-            .ctrl
-            .store(is_down(xlib::ControlMask), Ordering::Relaxed);
-        let input = &shared.input;
-        let Some(before) = self.buttons.replace(mask) else {
-            input.start_at((x, y));
-            return;
+            .store(is_down(xlib::Button1Mask), Ordering::Release);
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        // SAFETY: nothing uses the connection after this.
+        unsafe { xlib::XCloseDisplay(self.dpy) };
+    }
+}
+
+/// `key` is an X11 keycode.
+fn press(tracker: &mut KeyTracker, key: u32, input: &SharedInput) {
+    if let Some(tap) = tracker.press(key, paw_for_key(key), input.now_ms()) {
+        input.key_pressed(tap);
+    }
+}
+
+fn release(tracker: &mut KeyTracker, key: u32, input: &SharedInput) {
+    if let Some(lift) = tracker.release(key, input.now_ms()) {
+        input.key_released(lift);
+    }
+}
+
+/// The input devices themselves. Wayland tells an app nothing about keys that go to other apps,
+/// so this is the only way there. It works for users in the `input` group.
+struct Devices {
+    files: Vec<(PathBuf, File)>,
+    tracker: KeyTracker,
+    /// Whether the left and the right Ctrl key are down.
+    ctrl: [bool; 2],
+    clicked: Option<Instant>,
+    wheeled: Option<Instant>,
+    session: Option<gio::DBusProxy>,
+}
+
+/// The login session of this user, which knows whether the screen is locked. `None` on systems
+/// that do not have it.
+fn login_session() -> Option<gio::DBusProxy> {
+    let proxy = gio::DBusProxy::for_bus_sync(
+        gio::BusType::System,
+        gio::DBusProxyFlags::DO_NOT_LOAD_PROPERTIES | gio::DBusProxyFlags::DO_NOT_CONNECT_SIGNALS,
+        None,
+        "org.freedesktop.login1",
+        "/org/freedesktop/login1/session/auto",
+        "org.freedesktop.DBus.Properties",
+        gio::Cancellable::NONE,
+    );
+    proxy.ok().filter(|p| property(p, "Active").is_some())
+}
+
+fn property(session: &gio::DBusProxy, name: &str) -> Option<bool> {
+    const TIMEOUT_MS: i32 = 500;
+    let what = ("org.freedesktop.login1.Session", name);
+    let answer = session.call_sync(
+        "Get",
+        Some(&what.into()),
+        gio::DBusCallFlags::NONE,
+        TIMEOUT_MS,
+        gio::Cancellable::NONE,
+    );
+    answer.ok()?.child_value(0).as_variant()?.get()
+}
+
+/// One `input_event` of a 64-bit kernel: the time, then the type, the code and the value.
+const EVENT_SIZE: usize = 24;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeviceEvent {
+    KeyDown(u32),
+    KeyUp(u32),
+    Button,
+    Wheel,
+}
+
+fn device_event(raw: &[u8; EVENT_SIZE]) -> Option<DeviceEvent> {
+    const EV_KEY: u16 = 1;
+    const EV_REL: u16 = 2;
+    const REL_WHEEL: u16 = 8;
+    const BTN_LEFT: u16 = 0x110;
+    const BTN_RIGHT: u16 = 0x111;
+    let kind = u16::from_ne_bytes([raw[16], raw[17]]);
+    let code = u16::from_ne_bytes([raw[18], raw[19]]);
+    let value = i32::from_ne_bytes([raw[20], raw[21], raw[22], raw[23]]);
+    // X11 keycodes are the ones of the kernel plus 8, and end at 255.
+    let key = u32::from(code) + 8;
+    match (kind, code, value) {
+        (EV_KEY, BTN_LEFT | BTN_RIGHT, 1) => Some(DeviceEvent::Button),
+        (EV_KEY, 1..=247, 1) => Some(DeviceEvent::KeyDown(key)),
+        (EV_KEY, 1..=247, 0) => Some(DeviceEvent::KeyUp(key)),
+        (EV_REL, REL_WHEEL, _) => Some(DeviceEvent::Wheel),
+        _ => None,
+    }
+}
+
+fn device_paths() -> Vec<PathBuf> {
+    let is_device = |path: &PathBuf| {
+        let name = path.file_name().unwrap_or_default();
+        name.to_string_lossy().starts_with("event")
+    };
+    let entries = std::fs::read_dir("/dev/input").into_iter().flatten();
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(is_device)
+        .collect()
+}
+
+impl Devices {
+    fn new() -> Self {
+        let mut devices = Self {
+            files: Vec::new(),
+            tracker: KeyTracker::new(),
+            ctrl: [false; 2],
+            clicked: None,
+            wheeled: None,
+            session: login_session(),
         };
-        input.moved_to((x, y));
-        let is_pressed = |buttons| mask & !before & buttons != 0;
-        if is_pressed(xlib::Button1Mask) {
-            input.clicked();
+        devices.look();
+        devices
+    }
+
+    /// Devices hear every key of the computer, so they are closed while the screen is locked or
+    /// shows another user. Also opens what was plugged in since the last time.
+    fn look(&mut self) {
+        const O_NONBLOCK: i32 = 0o4000;
+        if self.session.as_ref().is_some_and(|session| {
+            property(session, "Active") != Some(true)
+                || property(session, "LockedHint") == Some(true)
+        }) {
+            self.files.clear();
+            self.ctrl = [false; 2];
+            return;
         }
-        if is_pressed(xlib::Button3Mask) {
-            input.right_clicked((x, y));
+        for path in device_paths() {
+            if self.files.iter().any(|(known, _)| *known == path) {
+                continue;
+            }
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(O_NONBLOCK)
+                .open(&path);
+            if let Ok(file) = file {
+                self.files.push((path, file));
+            }
         }
-        if is_pressed(xlib::Button4Mask | xlib::Button5Mask) {
-            input.scrolled();
+    }
+
+    fn ctrl_held(&self) -> bool {
+        self.ctrl != [false; 2]
+    }
+
+    /// Whether an event of X11 was already told by the devices. Taps and two-finger scrolling on
+    /// a touchpad are not: only X11 makes clicks and wheel steps of them.
+    fn told(&self, kind: c_int, detail: c_int) -> bool {
+        const SAME: Duration = Duration::from_millis(150);
+        if self.files.is_empty() || kind != xinput2::XI_RawButtonPress {
+            return !self.files.is_empty();
+        }
+        let last = match detail {
+            4 | 5 => self.wheeled,
+            _ => self.clicked,
+        };
+        last.is_some_and(|at| at.elapsed() < SAME)
+    }
+
+    /// Handles what happened since the last call.
+    fn read_events(&mut self, input: &SharedInput) {
+        // X11 keycodes of the left and the right Ctrl key.
+        const CTRL: [u32; 2] = [37, 105];
+        let mut buffer = [0_u8; EVENT_SIZE * 32];
+        let open = self.files.len();
+        let (tracker, ctrl) = (&mut self.tracker, &mut self.ctrl);
+        let (clicked, wheeled) = (&mut self.clicked, &mut self.wheeled);
+        let mut hold = |key, down| {
+            if let Some(i) = CTRL.iter().position(|&k| k == key) {
+                ctrl[i] = down;
+            }
+        };
+        self.files.retain_mut(|(_, file)| loop {
+            match file.read(&mut buffer) {
+                Ok(0) => break true,
+                Ok(size) => {
+                    for event in buffer[..size].as_chunks().0.iter().filter_map(device_event) {
+                        match event {
+                            DeviceEvent::KeyDown(key) => {
+                                hold(key, true);
+                                press(tracker, key, input);
+                            }
+                            DeviceEvent::KeyUp(key) => {
+                                hold(key, false);
+                                release(tracker, key, input);
+                            }
+                            // Nobody knows where the pointer is while it is over other apps.
+                            DeviceEvent::Button => {
+                                *clicked = Some(Instant::now());
+                                input.clicked();
+                            }
+                            DeviceEvent::Wheel => {
+                                *wheeled = Some(Instant::now());
+                                input.scrolled();
+                            }
+                        }
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break true,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                // It was unplugged.
+                Err(_) => break false,
+            }
+        });
+        if self.files.len() < open {
+            // Its keys can no longer be released.
+            self.ctrl = [false; 2];
         }
     }
 }
 
-impl Drop for Poller {
-    fn drop(&mut self) {
-        // SAFETY: nothing uses the connection after this.
-        unsafe { xlib::XCloseDisplay(self.dpy) };
+fn watch_input(shared: &HookShared) {
+    /// How often to look for a locked screen and for new devices.
+    const LOOK_AGAIN: Duration = Duration::from_secs(1);
+    let Some(mut listener) = Listener::open() else {
+        eprintln!("MeowDesk: there is no X11, so the cats cannot react to input.");
+        return;
+    };
+    let mut devices = is_wayland_session().then(Devices::new);
+    if devices.as_ref().is_some_and(|d| d.files.is_empty()) {
+        eprintln!(
+            "MeowDesk: on Wayland the cats only notice typing in some apps. See the README to \
+             let them notice all of it."
+        );
+    }
+    let mut looked = Instant::now();
+    while shared.running.load(Ordering::Relaxed) {
+        if let Some(devices) = &mut devices {
+            if looked.elapsed() >= LOOK_AGAIN {
+                looked = Instant::now();
+                devices.look();
+            }
+            devices.read_events(&shared.input);
+        }
+        listener.read_events(&shared.input, devices.as_ref());
+        listener.read_pointer(shared, devices.as_ref());
+        thread::sleep(POLL_EVERY);
     }
 }
 
@@ -433,17 +721,7 @@ impl LinuxInputHook {
         let for_thread = shared.clone();
         let thread = thread::Builder::new()
             .name("x11-input".to_string())
-            .spawn(move || {
-                let Some(mut poller) = Poller::open() else {
-                    eprintln!("MeowDesk: there is no X11, so the cats cannot react to input.");
-                    return;
-                };
-                while for_thread.running.load(Ordering::Relaxed) {
-                    poller.poll_keys(&for_thread.input);
-                    poller.poll_pointer(&for_thread);
-                    thread::sleep(POLL_EVERY);
-                }
-            })
+            .spawn(move || watch_input(&for_thread))
             .expect("failed to start the input thread");
         Self {
             shared,
@@ -455,7 +733,7 @@ impl LinuxInputHook {
     pub fn acknowledge(&self) {}
 
     pub fn left_button_held(&self) -> bool {
-        self.shared.left_button.load(Ordering::Relaxed)
+        self.shared.left_button.load(Ordering::Acquire)
     }
 
     pub fn ctrl_held(&self) -> bool {
@@ -488,5 +766,30 @@ impl LinuxInputHook {
 impl Drop for LinuxInputHook {
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_events_are_read_like_the_ones_of_x11() {
+        let event = |kind: u16, code: u16, value: i32| {
+            let mut raw = [7_u8; EVENT_SIZE];
+            raw[16..18].copy_from_slice(&kind.to_ne_bytes());
+            raw[18..20].copy_from_slice(&code.to_ne_bytes());
+            raw[20..].copy_from_slice(&value.to_ne_bytes());
+            device_event(&raw)
+        };
+        // The A key is 30 for the kernel and 38 for X11, and lies on the left.
+        assert_eq!(event(1, 30, 1), Some(DeviceEvent::KeyDown(38)));
+        assert_eq!(event(1, 30, 0), Some(DeviceEvent::KeyUp(38)));
+        assert_eq!(paw_for_key(38), Some(Paw::Left));
+        assert_eq!(event(1, 30, 2), None, "a held key repeats");
+        assert_eq!(event(1, 0x110, 1), Some(DeviceEvent::Button));
+        assert_eq!(event(1, 0x111, 1), Some(DeviceEvent::Button));
+        assert_eq!(event(2, 8, -1), Some(DeviceEvent::Wheel));
+        assert_eq!(event(2, 0, 5), None, "a movement");
     }
 }

@@ -7,35 +7,99 @@ mod native {
     use core_graphics::base::{
         kCGBitmapByteOrderDefault, kCGImageAlphaPremultipliedLast, kCGRenderingIntentDefault,
     };
-    use core_graphics::color_space::CGColorSpace;
+    use core_graphics::color_space::{kCGColorSpaceSRGB, CGColorSpace};
     use core_graphics::data_provider::CGDataProvider;
     use core_graphics::image::CGImage;
     use foreign_types_shared::ForeignType;
-    use objc2::msg_send;
     use objc2::runtime::{AnyObject, Bool};
+    use objc2::{msg_send, sel};
+    use resvg::tiny_skia::Pixmap;
+    use std::cell::Cell;
     use std::sync::Arc;
     use tao::platform::macos::WindowExtMacOS;
     use tao::window::Window;
 
-    pub struct NativeSurface;
+    #[derive(Default)]
+    pub struct NativeSurface {
+        click_through: Cell<bool>,
+        /// What the window was last told about clicks.
+        passes: Cell<Option<bool>>,
+    }
 
     impl NativeSurface {
-        pub fn attach(window: &Window) -> Self {
+        pub fn attach(window: &Window, _size: (i32, i32)) -> Self {
             // SAFETY: the view belongs to a live window, and this is the main thread.
             unsafe {
                 let ns_view = window.ns_view() as *mut AnyObject;
                 if !ns_view.is_null() {
                     let _: () = msg_send![ns_view, setWantsLayer: Bool::YES];
+                    // NSViewLayerContentsRedrawNever: AppKit would replace the picture with
+                    // what the view draws by itself, which is nothing.
+                    let _: () = msg_send![ns_view, setLayerContentsRedrawPolicy: 0_isize];
                 }
             }
-            Self
+            Self::default()
         }
 
-        pub fn present(&mut self, window: &Window, pixmap: &resvg::tiny_skia::Pixmap) {
+        /// Puts a window above normal windows and next to full-screen apps, without animations
+        /// of its own. The one that takes the focus goes above the others, which never do.
+        pub fn raise(window: &Window, takes_focus: bool) {
+            // NSStatusWindowLevel is 25.
+            let level: isize = if takes_focus { 26 } else { 25 };
+            // NSWindowCollectionBehavior: CanJoinAllSpaces, Stationary, IgnoresCycle and
+            // FullScreenAuxiliary.
+            const BEHAVIOR: usize = 1 | 1 << 4 | 1 << 6 | 1 << 8;
+            const NO_ANIMATION: isize = 2;
+            let ns_window = window.ns_window() as *mut AnyObject;
+            if ns_window.is_null() {
+                return;
+            }
+            // SAFETY: the window is alive, this is the main thread, and the types match. The last
+            // call is not documented, so it is only made when the window knows it.
+            unsafe {
+                let _: () = msg_send![ns_window, setLevel: level];
+                let _: () = msg_send![ns_window, setCollectionBehavior: BEHAVIOR];
+                let _: () = msg_send![ns_window, setAnimationBehavior: NO_ANIMATION];
+                let prevents = sel!(_setPreventsActivation:);
+                let known: bool = msg_send![ns_window, respondsToSelector: prevents];
+                if known && !takes_focus {
+                    let _: () = msg_send![ns_window, _setPreventsActivation: true];
+                }
+            }
+        }
+
+        /// Lets every click go to what is behind the window.
+        pub fn set_click_through(&self, window: &Window, on: bool) {
+            self.click_through.set(on);
+            self.pass_clicks(window, on);
+        }
+
+        /// Lets clicks through where the picture is empty. `cursor` is inside the window, from 0
+        /// to 1.
+        pub fn follow(&self, window: &Window, picture: &Pixmap, cursor: (f32, f32)) {
+            let x = (cursor.0 * picture.width() as f32) as i32;
+            let y = (cursor.1 * picture.height() as f32) as i32;
+            let is_inside = x >= 0 && y >= 0 && x < picture.width() as i32;
+            let pixel = picture.pixel(x.max(0) as u32, y.max(0) as u32);
+            let hits = is_inside && pixel.is_some_and(|c| c.alpha() > 0);
+            self.pass_clicks(window, self.click_through.get() || !hits);
+        }
+
+        fn pass_clicks(&self, window: &Window, on: bool) {
+            // The cat stays clickable when this fails.
+            if self.passes.replace(Some(on)) != Some(on) {
+                let _ = window.set_ignore_cursor_events(on);
+            }
+        }
+
+        pub fn present(&mut self, window: &Window, pixmap: &Pixmap) {
             let w = pixmap.width() as usize;
             let h = pixmap.height() as usize;
             let provider = CGDataProvider::from_buffer(Arc::new(pixmap.data().to_vec()));
-            let cs = CGColorSpace::create_device_rgb();
+            let cs =
+                // SAFETY: a constant of the system.
+                CGColorSpace::create_with_name(unsafe { kCGColorSpaceSRGB })
+                    .unwrap_or_else(CGColorSpace::create_device_rgb);
             let image = CGImage::new(
                 w,
                 h,
@@ -65,98 +129,139 @@ mod native {
 
 #[cfg(target_os = "linux")]
 mod native {
-    use gtk::prelude::*;
-    use std::cell::RefCell;
+    use gtk::{cairo, gdk, glib, prelude::*};
+    use resvg::tiny_skia::Pixmap;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
+    use std::time::{Duration, Instant};
     use tao::platform::unix::WindowExtUnix;
     use tao::window::Window;
 
-    struct FrameData {
-        width: i32,
-        height: i32,
-        bgra: Vec<u8>,
-    }
+    /// How often the clickable shape follows the picture. Cats do not change much.
+    const SHAPE_EVERY: Duration = Duration::from_millis(250);
 
     pub struct NativeSurface {
         area: gtk::DrawingArea,
-        frame: Rc<RefCell<FrameData>>,
+        /// The picture that is shown.
+        frame: Rc<RefCell<Option<cairo::ImageSurface>>>,
+        /// When the clickable shape was last set.
+        shaped: Cell<Option<Instant>>,
+        /// The picture changed after that.
+        outdated: Cell<bool>,
+        click_through: Cell<bool>,
     }
 
     impl NativeSurface {
-        pub fn attach(window: &Window) -> Self {
+        /// `size` is the size of the window in logical pixels.
+        pub fn attach(window: &Window, size: (i32, i32)) -> Self {
             let gtk_win = window.gtk_window();
-            if let Some(screen) = GtkWindowExt::screen(gtk_win) {
-                if let Some(visual) = screen.rgba_visual() {
-                    gtk_win.set_visual(Some(&visual));
-                }
-            }
-            gtk_win.set_app_paintable(true);
+            // Not a normal window, so tiling window managers leave it where it is.
+            gtk_win.set_type_hint(gdk::WindowTypeHint::Utility);
+            gtk_win.set_skip_pager_hint(true);
 
-            let frame = Rc::new(RefCell::new(FrameData {
-                width: 0,
-                height: 0,
-                bgra: Vec::new(),
-            }));
+            let frame = Rc::new(RefCell::new(None::<cairo::ImageSurface>));
             let area = gtk::DrawingArea::new();
-            area.set_app_paintable(true);
-
-            let frame_draw = frame.clone();
+            // A window that cannot be resized gets the size that its content asks for, and not
+            // the one that it was created with.
+            area.set_size_request(size.0, size.1);
+            let shown = frame.clone();
             area.connect_draw(move |widget, cr| {
-                cr.set_operator(gtk::cairo::Operator::Source);
-                cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+                cr.set_operator(cairo::Operator::Source);
+                cr.set_source_rgba(0., 0., 0., 0.);
                 let _ = cr.paint();
-
-                let f = frame_draw.borrow();
-                if f.width > 0 && f.height > 0 && f.bgra.len() == (f.width * f.height * 4) as usize
-                {
-                    let data = f.bgra.clone();
-                    if let Ok(surf) = gtk::cairo::ImageSurface::create_for_data(
-                        data,
-                        gtk::cairo::Format::ARgb32,
-                        f.width,
-                        f.height,
-                        f.width * 4,
-                    ) {
-                        let alloc = widget.allocation();
-                        let sx = alloc.width() as f64 / f.width as f64;
-                        let sy = alloc.height() as f64 / f.height as f64;
-                        cr.scale(sx, sy);
-                        let _ = cr.set_source_surface(&surf, 0.0, 0.0);
-                        cr.set_operator(gtk::cairo::Operator::Over);
-                        let _ = cr.paint();
-                    }
+                if let Some(picture) = &*shown.borrow() {
+                    // One pixel of the picture is one pixel of the screen.
+                    let scale = 1. / f64::from(widget.scale_factor());
+                    cr.scale(scale, scale);
+                    let _ = cr.set_source_surface(picture, 0., 0.);
+                    let _ = cr.paint();
                 }
-                gtk::glib::Propagation::Proceed
+                glib::Propagation::Proceed
             });
-
             if let Some(vbox) = window.default_vbox() {
                 vbox.pack_start(&area, true, true, 0);
+                vbox.show();
             } else {
                 gtk_win.add(&area);
             }
             area.show();
-
-            Self { area, frame }
-        }
-
-        pub fn present(&mut self, _window: &Window, pixmap: &resvg::tiny_skia::Pixmap) {
-            let w = pixmap.width() as i32;
-            let h = pixmap.height() as i32;
-            let mut f = self.frame.borrow_mut();
-            f.width = w;
-            f.height = h;
-            f.bgra.resize(pixmap.pixels().len() * 4, 0);
-            for (dst, c) in f
-                .bgra
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(pixmap.pixels())
-            {
-                *dst = [c.blue(), c.green(), c.red(), c.alpha()];
+            Self {
+                area,
+                frame,
+                shaped: Cell::new(None),
+                outdated: Cell::new(true),
+                click_through: Cell::new(false),
             }
-            drop(f);
-            self.area.queue_draw();
         }
+
+        pub fn present(&mut self, window: &Window, pixmap: &Pixmap) {
+            let (w, h) = (pixmap.width() as i32, pixmap.height() as i32);
+            let mut bgra = vec![0; pixmap.data().len()];
+            let pixels = bgra.as_chunks_mut::<4>().0;
+            for (to, c) in pixels.iter_mut().zip(pixmap.pixels()) {
+                *to = [c.blue(), c.green(), c.red(), c.alpha()];
+            }
+            let picture =
+                cairo::ImageSurface::create_for_data(bgra, cairo::Format::ARgb32, w, h, w * 4);
+            self.frame.replace(picture.ok());
+            self.area.queue_draw();
+
+            self.outdated.set(true);
+            self.follow(window, pixmap, (0., 0.));
+        }
+
+        /// Lets clicks through where the picture is empty.
+        pub fn follow(&self, window: &Window, pixmap: &Pixmap, _cursor: (f32, f32)) {
+            let is_old = |at: Instant| at.elapsed() >= SHAPE_EVERY;
+            let is_due = self.outdated.get() && self.shaped.get().is_none_or(is_old);
+            if is_due && !self.click_through.get() {
+                self.outdated.set(false);
+                self.shaped.set(Some(Instant::now()));
+                let shape = visible_shape(pixmap, self.area.scale_factor());
+                window.gtk_window().input_shape_combine_region(Some(&shape));
+            }
+        }
+
+        /// Gives the keyboard to the window each time it is shown. Window managers ignore this
+        /// before the window is on the screen, and may refuse it without the current time.
+        pub fn focus_when_shown(window: &Window) {
+            window.gtk_window().connect_map_event(|gtk_win, _| {
+                let is_x11 = |w: &gdk::Window| w.type_().name() == "GdkX11Window";
+                if let Some(w) = gtk_win.window().filter(is_x11) {
+                    // SAFETY: the window is alive, and it is one of X11.
+                    let now = unsafe { gdk_x11_sys::gdk_x11_get_server_time(w.as_ptr().cast()) };
+                    gtk_win.present_with_time(now);
+                }
+                glib::Propagation::Proceed
+            });
+        }
+
+        /// Lets every click go to what is behind the window.
+        pub fn set_click_through(&self, window: &Window, on: bool) {
+            self.click_through.set(on);
+            // The next picture brings the shape back.
+            self.shaped.set(None);
+            self.outdated.set(true);
+            let shape = on.then(cairo::Region::create);
+            window
+                .gtk_window()
+                .input_shape_combine_region(shape.as_ref());
+        }
+    }
+
+    /// What the picture covers, in logical pixels: one bar for each row.
+    fn visible_shape(pixmap: &Pixmap, scale: i32) -> cairo::Region {
+        let width = pixmap.width() as usize;
+        let rows = pixmap.pixels().chunks_exact(width * scale as usize);
+        let bars: Vec<_> = rows
+            .enumerate()
+            .filter_map(|(y, row)| {
+                let row = &row[..width];
+                let left = row.iter().position(|c| c.alpha() > 0)? as i32 / scale;
+                let right = row.iter().rposition(|c| c.alpha() > 0)? as i32 / scale + 1;
+                Some(cairo::RectangleInt::new(left, y as i32, right - left, 1))
+            })
+            .collect();
+        cairo::Region::create_rectangles(&bars)
     }
 }

@@ -10,7 +10,7 @@ use resvg::{
 use tao::event_loop::EventLoopProxy;
 use tray_icon::{
     menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
-    Icon, TrayIcon, TrayIconBuilder,
+    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
 };
 
 use crate::{
@@ -20,7 +20,15 @@ use crate::{
 
 const TIP: &str = "MeowDesk · Right-click a cat to open settings";
 
+pub enum TrayEvent {
+    Menu(MenuId),
+    /// A click on the icon itself.
+    Click,
+}
+
 pub enum MenuChoice {
+    /// Show the settings, or the cats when they are hidden.
+    Open,
     Command(TrayCommand),
     Quit,
 }
@@ -57,7 +65,7 @@ fn load_icon() -> Option<Icon> {
 
 impl Tray {
     /// Returns `None` on desktops without a tray.
-    pub fn new(proxy: EventLoopProxy<MenuId>) -> Option<Self> {
+    pub fn new(proxy: EventLoopProxy<TrayEvent>) -> Option<Self> {
         let menu = Menu::new();
         let quit = MenuItem::new(QUIT_LABEL, true, None);
         let settings = UserSettings::default();
@@ -80,15 +88,30 @@ impl Tray {
 
         let mut builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
             .with_tooltip(TIP);
         if let Some(icon) = load_icon() {
             builder = builder.with_icon(icon);
         }
         let icon = builder.build().ok()?;
+        // Sending only fails while the app is closing.
+        let clicks = proxy.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
-            // This only fails while the app is closing.
-            let _ = proxy.send_event(event.id);
+            let _ = proxy.send_event(TrayEvent::Menu(event.id));
         })));
+        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+            let is_click = matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+            );
+            if is_click {
+                let _ = clicks.send_event(TrayEvent::Click);
+            }
+        }));
         Some(Self {
             icon,
             entries,
@@ -97,7 +120,10 @@ impl Tray {
         })
     }
 
-    pub fn choice(&self, id: &MenuId) -> Option<MenuChoice> {
+    pub fn choice(&self, event: &TrayEvent) -> Option<MenuChoice> {
+        let TrayEvent::Menu(id) = event else {
+            return Some(MenuChoice::Open);
+        };
         if id == self.quit.id() {
             return Some(MenuChoice::Quit);
         }

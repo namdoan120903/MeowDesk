@@ -52,7 +52,7 @@ pub struct PetState {
     pub faded: bool,
     fade: Fade,
     /// What the window shows now, to skip frames that would look the same.
-    drawn: Option<(Pose, u8)>,
+    pub drawn: Option<(Pose, u8)>,
 }
 
 pub trait PetWindow {
@@ -619,8 +619,13 @@ impl Session {
             // Tried again in a second.
             let _ = self.save_positions();
         }
-        if self.store.take_show_request() && self.hidden {
-            self.set_hidden(false, pets);
+        if self.store.take_show_request() {
+            // Some Linux desktops show no tray icon, so this is the way to get the cats back.
+            if cfg!(target_os = "linux") && self.settings().ghost_lock {
+                self.run_tray_command(TrayCommand::OpenPanel, pets, panel.as_deref_mut());
+            } else if self.hidden {
+                self.set_hidden(false, pets);
+            }
         }
         if let Some(panel) = panel.as_mut().filter(|p| p.is_visible()) {
             if day_changed || !panel.ui_mut().has_past_days() {

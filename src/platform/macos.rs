@@ -6,29 +6,114 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use core_graphics::display::CGDisplay;
 use core_graphics::event::{CGEvent, CGEventField, CGEventType, EventField};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{class, msg_send};
+use objc2_foundation::NSRect;
 
 use super::focus_rules::app_use;
 use super::input::{KeyTracker, Paw, SharedInput};
 use super::{Rect, TapKind};
 use crate::domain::types::{AppUse, InputDelta, SmartFocusConsent};
 
+/// Turns a rectangle of AppKit, which counts y upward from the bottom of the primary screen,
+/// into one that counts downward from its top.
+fn from_app_kit(r: NSRect) -> Rect {
+    let bottom = CGDisplay::main().bounds().size.height - r.origin.y;
+    Rect::new(
+        r.origin.x.round() as i32,
+        (bottom - r.size.height).round() as i32,
+        (r.origin.x + r.size.width).round() as i32,
+        bottom.round() as i32,
+    )
+}
+
+/// The frame of each screen, and the part without the menu bar and the Dock. The primary screen
+/// comes first. Call this on the main thread.
+fn screens() -> Vec<(Rect, Rect)> {
+    // SAFETY: these are documented AppKit calls with matching types, on the main thread.
+    unsafe {
+        let screens: *mut AnyObject = msg_send![class!(NSScreen), screens];
+        if screens.is_null() {
+            return Vec::new();
+        }
+        let count: usize = msg_send![screens, count];
+        (0..count)
+            .map(|i| {
+                let screen: *mut AnyObject = msg_send![screens, objectAtIndex: i];
+                let whole: NSRect = msg_send![screen, frame];
+                let usable: NSRect = msg_send![screen, visibleFrame];
+                (from_app_kit(whole), from_app_kit(usable))
+            })
+            .collect()
+    }
+}
+
 pub fn query_primary_work_area() -> Option<Rect> {
-    let bounds = CGDisplay::main().bounds();
-    let left = bounds.origin.x.round() as i32;
-    let top = bounds.origin.y.round() as i32;
-    let right = (bounds.origin.x + bounds.size.width).round() as i32;
-    let bottom = (bounds.origin.y + bounds.size.height).round() as i32;
-    if right > left && bottom > top {
-        // Reserve standard macOS top menu bar (25 pt) so cats/panel stay below it.
-        Some(Rect::new(left, top + 25, right, bottom))
-    } else {
-        None
+    screens().first().map(|&(_, usable)| usable)
+}
+
+/// The usable area of the screen under the center of `r`, or `None` when it was unplugged.
+pub fn work_area_near(r: Rect) -> Option<Rect> {
+    screens()
+        .into_iter()
+        .find(|(whole, _)| r.is_centered_in(whole))
+        .map(|(_, usable)| usable)
+}
+
+/// Ends the wait of the event loop. Any thread may call this.
+pub fn wake_main_loop() {
+    // SAFETY: the main loop lives as long as the app, and waking it is allowed from anywhere.
+    unsafe { CFRunLoopWakeUp(CFRunLoopGetMain()) };
+}
+
+/// Another app that had the focus. Hiding a window does not give it back by itself on macOS.
+pub struct FocusedApp(Retained<AnyObject>);
+
+fn this_app() -> Option<Retained<AnyObject>> {
+    // SAFETY: a documented call with matching types.
+    unsafe { msg_send![class!(NSRunningApplication), currentApplication] }
+}
+
+impl FocusedApp {
+    /// The app that has the focus now, unless it is this one.
+    pub fn now() -> Option<Self> {
+        // SAFETY: documented calls with matching types.
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+            let app: Option<Retained<AnyObject>> = msg_send![workspace, frontmostApplication];
+            let app = app?;
+            let is_this: bool = msg_send![&*app, isEqual: &*this_app()?];
+            (!is_this).then_some(Self(app))
+        }
+    }
+
+    /// Gives the focus back, unless the user already went on to another app.
+    pub fn restore(self) {
+        const IGNORING_OTHER_APPS: usize = 2;
+        // SAFETY: as above.
+        unsafe {
+            let is_active = this_app().is_some_and(|app| msg_send![&*app, isActive]);
+            if is_active {
+                let _: bool = msg_send![&*self.0, activateWithOptions: IGNORING_OTHER_APPS];
+            }
+        }
+    }
+}
+
+/// Whether the user wants animations, from the accessibility settings.
+pub fn animations_enabled() -> bool {
+    // SAFETY: as above.
+    unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let reduced: bool = msg_send![workspace, accessibilityDisplayShouldReduceMotion];
+        !reduced
     }
 }
 
@@ -54,8 +139,6 @@ impl FullscreenWatch {
 
     /// Call this on the main thread.
     pub fn poll(&mut self) -> Option<Rect> {
-        use objc2::{class, msg_send, runtime::AnyObject};
-        use objc2_foundation::NSRect;
         // NSApplicationPresentationOptions: HideMenuBar for games, FullScreen for the rest.
         const FULL_SCREEN: usize = 1 << 3 | 1 << 10;
         // SAFETY: these are documented AppKit calls with matching types, on the main thread.
@@ -70,14 +153,7 @@ impl FullscreenWatch {
             if screen.is_null() {
                 return None;
             }
-            let f: NSRect = msg_send![screen, frame];
-            let bottom = CGDisplay::main().bounds().size.height - f.origin.y;
-            Some(Rect::new(
-                f.origin.x as i32,
-                (bottom - f.size.height) as i32,
-                (f.origin.x + f.size.width) as i32,
-                bottom as i32,
-            ))
+            Some(from_app_kit(msg_send![screen, frame]))
         }
     }
 }
@@ -148,14 +224,10 @@ struct HookShared {
     running: AtomicBool,
 }
 
-fn current_cursor() -> (i32, i32) {
-    if let Ok(src) = CGEventSource::new(CGEventSourceStateID::CombinedSessionState) {
-        if let Ok(ev) = CGEvent::new(src) {
-            let pt: CGPoint = ev.location();
-            return (pt.x.round() as i32, pt.y.round() as i32);
-        }
-    }
-    (0, 0)
+fn current_cursor() -> Option<(i32, i32)> {
+    let source = CGEventSource::new(CGEventSourceStateID::CombinedSessionState).ok()?;
+    let at = CGEvent::new(source).ok()?.location();
+    Some((at.x.round() as i32, at.y.round() as i32))
 }
 
 // Raw CoreGraphics/CoreFoundation FFI for listen-only CGEventTap.
@@ -183,6 +255,12 @@ extern "C" {
         user_info: *mut c_void,
     ) -> CFMachPortRef;
     fn CGEventSourceFlagsState(state: i32) -> u64;
+    fn CGPreflightListenEventAccess() -> bool;
+    fn CGRequestListenEventAccess() -> bool;
+    fn CGEventGetFlags(event: CGEventRef) -> u64;
+    fn CFRunLoopGetMain() -> CFRunLoopRef;
+    fn CFRunLoopWakeUp(run_loop: CFRunLoopRef);
+    fn CFMachPortInvalidate(port: CFMachPortRef);
     fn CGEventSourceButtonState(state: i32, button: u32) -> bool;
     fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
@@ -206,6 +284,21 @@ extern "C" {
     fn CFRelease(cf: *const c_void);
     static kCFRunLoopCommonModes: *const c_void;
     static kCFRunLoopDefaultMode: *const c_void;
+}
+
+/// The bit that is set while this very key is down. Left and right keys have their own ones.
+fn modifier_flag(keycode: u32) -> Option<u64> {
+    Some(match keycode {
+        59 => 0x1,
+        56 => 0x2,
+        60 => 0x4,
+        55 => 0x8,
+        54 => 0x10,
+        58 => 0x20,
+        61 => 0x40,
+        62 => 0x2000,
+        _ => return None,
+    })
 }
 
 struct TapContext {
@@ -261,6 +354,23 @@ extern "C" fn event_tap_callback(
                 input.key_released(lift);
             }
         }
+        // kCGEventFlagsChanged = 12: Shift, Control, Option and Command have no other events.
+        12 => {
+            let key = key();
+            // SAFETY: the system keeps the event alive during this callback.
+            let flags = unsafe { CGEventGetFlags(event) };
+            let Some(flag) = modifier_flag(key) else {
+                return event;
+            };
+            let now = input.now_ms();
+            if flags & flag != 0 {
+                if let Some(tap) = ctx.keys.press(key, paw_for_key(key), now) {
+                    input.key_pressed(tap);
+                }
+            } else if let Some(lift) = ctx.keys.release(key, now) {
+                input.key_released(lift);
+            }
+        }
         // kCGEventMouseMoved = 5, LeftMouseDragged = 6, RightMouseDragged = 7
         5..=7 => {
             input.moved_to(position());
@@ -277,7 +387,99 @@ extern "C" fn event_tap_callback(
         }
         _ => {}
     }
+    // The cats react at once, and not when they would have moved anyway.
+    if !matches!(event_type, 5..=7) {
+        wake_main_loop();
+    }
     event
+}
+
+fn mask_of(kinds: &[CGEventType]) -> u64 {
+    kinds.iter().fold(0, |mask, &kind| mask | 1 << kind as u64)
+}
+
+/// Where a tap sits.
+const HARDWARE: u32 = 0;
+const SESSION: u32 = 1;
+
+/// Listens to events until `stop` says so. Returns false when macOS does not allow it.
+fn listen(shared: &Arc<HookShared>, place: u32, mask: u64, stop: impl Fn() -> bool) -> bool {
+    let mut ctx = Box::new(TapContext {
+        shared: shared.clone(),
+        keys: KeyTracker::new(),
+        port: std::ptr::null_mut(),
+    });
+    let ctx_ptr = (&raw mut *ctx).cast::<c_void>();
+    // kCGHeadInsertEventTap = 0, kCGEventTapOptionListenOnly = 1
+    // SAFETY: `ctx` lives until this function ends, after the tap is gone.
+    let port = unsafe { CGEventTapCreate(place, 0, 1, mask, event_tap_callback, ctx_ptr) };
+    if port.is_null() {
+        return false;
+    }
+    // SAFETY: the callback only runs inside the loop below, on this thread. The port is valid,
+    // and both objects are released once, after the last run of the loop that uses them.
+    unsafe {
+        (*ctx_ptr.cast::<TapContext>()).port = port;
+        let source = CFMachPortCreateRunLoopSource(std::ptr::null(), port, 0);
+        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
+        CGEventTapEnable(port, true);
+        while !stop() {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
+        }
+        CFMachPortInvalidate(port);
+        CFRelease(source);
+        CFRelease(port);
+    }
+    true
+}
+
+fn watch_input(shared: Arc<HookShared>) {
+    let mouse = mask_of(&[
+        CGEventType::LeftMouseDown,
+        CGEventType::RightMouseDown,
+        CGEventType::MouseMoved,
+        CGEventType::LeftMouseDragged,
+        CGEventType::RightMouseDragged,
+        CGEventType::ScrollWheel,
+    ]);
+    let keys = mask_of(&[
+        CGEventType::KeyDown,
+        CGEventType::KeyUp,
+        CGEventType::FlagsChanged,
+    ]);
+    let quit = || !shared.running.load(Ordering::Relaxed);
+    // SAFETY: these calls have no preconditions.
+    let is_allowed = || unsafe { CGPreflightListenEventAccess() };
+    if !is_allowed() {
+        eprintln!(
+            "MeowDesk: allow Input Monitoring in System Settings, so the cats notice your typing."
+        );
+        // Shows the question of the system, but only the first time.
+        // SAFETY: as above.
+        unsafe { CGRequestListenEventAccess() };
+    }
+    while !quit() {
+        let allowed = is_allowed();
+        // Only the first place tells left and right modifier keys apart, but macOS may refuse it.
+        if allowed
+            && (listen(&shared, HARDWARE, mouse | keys, quit)
+                || listen(&shared, SESSION, mouse | keys, quit))
+        {
+            return;
+        }
+        // The mouse needs no permission. The keys follow as soon as the user allows them.
+        let since = Instant::now();
+        let try_keys = || {
+            if allowed {
+                since.elapsed() >= Duration::from_secs(30)
+            } else {
+                is_allowed()
+            }
+        };
+        if !listen(&shared, SESSION, mouse, || quit() || try_keys()) {
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
 }
 
 pub struct MacInputHook {
@@ -291,59 +493,14 @@ impl MacInputHook {
 
     pub fn start(taps: SyncSender<TapKind>) -> Self {
         let shared = Arc::new(HookShared {
-            input: SharedInput::new(taps, current_cursor()),
+            input: SharedInput::new(taps, current_cursor().unwrap_or_default()),
             running: AtomicBool::new(true),
         });
 
         let bg = shared.clone();
         let handle = thread::Builder::new()
             .name("macos-input".to_string())
-            .spawn(move || {
-                let mask: u64 = (1 << (CGEventType::LeftMouseDown as u64))
-                    | (1 << (CGEventType::RightMouseDown as u64))
-                    | (1 << (CGEventType::MouseMoved as u64))
-                    | (1 << (CGEventType::LeftMouseDragged as u64))
-                    | (1 << (CGEventType::RightMouseDragged as u64))
-                    | (1 << (CGEventType::KeyDown as u64))
-                    | (1 << (CGEventType::KeyUp as u64))
-                    | (1 << (CGEventType::ScrollWheel as u64));
-
-                let mut ctx = Box::new(TapContext {
-                    shared: bg.clone(),
-                    keys: KeyTracker::new(),
-                    port: std::ptr::null_mut(),
-                });
-
-                let ctx_ptr = (&mut *ctx as *mut TapContext).cast::<c_void>();
-                // kCGSessionEventTap = 1, kCGHeadInsertEventTap = 0, kCGEventTapOptionListenOnly = 1
-                // SAFETY: `ctx` lives until this thread ends, after the tap is released.
-                let port = unsafe { CGEventTapCreate(1, 0, 1, mask, event_tap_callback, ctx_ptr) };
-
-                if !port.is_null() {
-                    ctx.port = port;
-                    // SAFETY: the port is valid, and both objects are released once, after the
-                    // last run of the loop that uses them.
-                    unsafe {
-                        let source = CFMachPortCreateRunLoopSource(std::ptr::null(), port, 0);
-                        let rl = CFRunLoopGetCurrent();
-                        CFRunLoopAddSource(rl, source, kCFRunLoopCommonModes);
-                        CGEventTapEnable(port, true);
-                        while bg.running.load(Ordering::Relaxed) {
-                            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
-                        }
-                        CFRelease(source);
-                        CFRelease(port);
-                    }
-                } else {
-                    eprintln!(
-                        "MeowDesk: grant Input Monitoring / Accessibility permission in System Settings for global keyboard reactions. Falling back to cursor tracking."
-                    );
-                    while bg.running.load(Ordering::Relaxed) {
-                        bg.input.moved_to(current_cursor());
-                        thread::sleep(Duration::from_millis(33));
-                    }
-                }
-            })
+            .spawn(move || watch_input(bg))
             .expect("failed to spawn macOS input hook thread");
 
         Self {
@@ -364,8 +521,9 @@ impl MacInputHook {
         unsafe { CGEventSourceFlagsState(0) & (1 << 18) != 0 }
     }
 
+    /// Asks the system, because events only come after the user allowed them.
     pub fn cursor_pos(&self) -> (i32, i32) {
-        self.shared.input.cursor()
+        current_cursor().unwrap_or_else(|| self.shared.input.cursor())
     }
 
     pub fn drain_delta(&self) -> InputDelta {

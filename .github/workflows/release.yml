@@ -35,11 +35,11 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
             artifact: MeowDesk-macOS-arm64.tar.gz
-            kind: tar
+            kind: app
           - os: macos-latest
             target: x86_64-apple-darwin
             artifact: MeowDesk-macOS-x64.tar.gz
-            kind: tar
+            kind: app
           # The app only starts on systems that are at least as new as this one.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
@@ -60,8 +60,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libgtk-3-dev \
-            libayatana-appindicator3-dev \
             libx11-dev \
+            libxi-dev \
             pkg-config
 
       # Tests need a computer of the same kind, so the Intel build for macOS is not tested here.
@@ -79,7 +79,23 @@ jobs:
           New-Item -ItemType Directory -Path dist -Force | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/meodesk.exe" "dist/${{ matrix.artifact }}"
 
-      - name: Package Unix tarball
+      # macOS gives permissions to apps. A bare program would get those of the Terminal instead.
+      - name: Package macOS app
+        if: matrix.kind == 'app'
+        shell: bash
+        run: |
+          mkdir -p dist package/MeowDesk.app/Contents/MacOS
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          sed "s/VERSION/$version/" packaging/Info.plist > package/MeowDesk.app/Contents/Info.plist
+          plutil -lint package/MeowDesk.app/Contents/Info.plist
+          cp "target/${{ matrix.target }}/release/meodesk" package/MeowDesk.app/Contents/MacOS/
+          chmod +x package/MeowDesk.app/Contents/MacOS/meodesk
+          codesign --force --sign - package/MeowDesk.app
+          cp LICENSE package/
+          cp assets/fonts/OFL.txt package/Fredoka-OFL.txt
+          tar -C package -czf "dist/${{ matrix.artifact }}" MeowDesk.app LICENSE Fredoka-OFL.txt
+
+      - name: Package Linux tarball
         if: matrix.kind == 'tar'
         shell: bash
         run: |

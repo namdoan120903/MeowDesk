@@ -31,14 +31,16 @@ pub use {
 
 #[cfg(target_os = "macos")]
 pub use macos::{
-    pictures_dir, query_primary_work_area, reveal_file, sample_foreground_app, set_auto_start,
-    FullscreenWatch, MacInputHook as PlatformInputHook,
+    animations_enabled, pictures_dir, query_primary_work_area, reveal_file, sample_foreground_app,
+    set_auto_start, wake_main_loop, work_area_near, FocusedApp, FullscreenWatch,
+    MacInputHook as PlatformInputHook,
 };
 
 #[cfg(target_os = "linux")]
 pub use linux::{
-    pictures_dir, query_primary_work_area, reveal_file, sample_foreground_app, set_auto_start,
-    FullscreenWatch, LinuxInputHook as PlatformInputHook,
+    animations_enabled, pictures_dir, prefer_x11, query_primary_work_area, reveal_file,
+    sample_foreground_app, set_auto_start, work_area_near, FullscreenWatch,
+    LinuxInputHook as PlatformInputHook,
 };
 
 use std::{io, path::PathBuf};
