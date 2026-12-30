@@ -6,9 +6,10 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, IsZoomed, SystemParametersInfoW, GWL_STYLE, SPI_GETWORKAREA,
-    WS_CAPTION, WS_THICKFRAME,
+    GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, SystemParametersInfoW,
+    GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, SPI_GETWORKAREA, WS_CAPTION, WS_EX_TRANSPARENT,
+    WS_THICKFRAME,
 };
 
 use crate::platform::Rect;
@@ -76,6 +77,23 @@ unsafe fn filled_monitor(h: HWND) -> Option<Rect> {
         .then(|| Rect::new(m.left, m.top, m.right, m.bottom))
 }
 
+/// Whether a full-screen app lies above the window `h` of this app, which is at `rect`.
+/// Smaller windows and overlays that let clicks through do not count, so menus and
+/// notifications stay above the cats.
+pub fn is_under_fullscreen_app(h: HWND, rect: Rect) -> bool {
+    // Other apps can reorder their windows during the walk, so it needs an end.
+    const MOST_WINDOWS: usize = 1000;
+    // SAFETY: a window that closed meanwhile only makes these calls fail.
+    unsafe {
+        let next = |&h: &HWND| Some(GetWindow(h, GW_HWNDPREV)).filter(|h| !h.is_null());
+        std::iter::successors(next(&h), next)
+            .take(MOST_WINDOWS)
+            .filter(|&above| GetWindowLongW(above, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT == 0)
+            .filter_map(|above| filled_monitor(above))
+            .any(|area| rect.is_centered_in(&area))
+    }
+}
+
 /// Finds the monitor that shows a full-screen app. It reads the size, state, and
 /// class of windows, never app names or titles.
 pub struct FullscreenWatch {
@@ -117,6 +135,27 @@ impl Default for FullscreenWatch {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Opens a page in the browser of the user.
+pub fn open_link(url: &str) {
+    use windows_sys::{
+        core::w,
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    };
+    let url: Vec<u16> = url.encode_utf16().chain([0]).collect();
+    let (none, no_window) = (core::ptr::null(), core::ptr::null_mut());
+    // SAFETY: both strings end with a null and outlive the call.
+    unsafe {
+        ShellExecuteW(
+            no_window,
+            w!("open"),
+            url.as_ptr(),
+            none,
+            none,
+            SW_SHOWNORMAL,
+        )
+    };
 }
 
 /// Shows a saved file in Explorer.

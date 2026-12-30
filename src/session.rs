@@ -41,6 +41,8 @@ const CAT_GAP: i32 = 8;
 /// keys than this at once are a program or a whole hand, and would only be loud.
 const MAX_KEYS_AT_ONCE: u32 = 3;
 const AT_ONCE_MS: u64 = 25;
+/// Opens in the browser, so the app itself never goes online.
+const NEWEST_VERSION: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/latest");
 /// One missed save is usually a virus scanner holding the file. Speak up when it persists.
 const FAILED_SAVES_BEFORE_WARNING: u32 = 3;
 
@@ -517,6 +519,10 @@ impl Session {
                 if let Some(path) = panel.ui_mut().save_week_image(&self.engine.snapshot()) {
                     platform::reveal_file(&path);
                 }
+                panel.repaint(&self.engine);
+            }
+            PanelAction::ShowUpdates => {
+                platform::open_link(NEWEST_VERSION);
                 panel.repaint(&self.engine);
             }
             PanelAction::HearSounds => {

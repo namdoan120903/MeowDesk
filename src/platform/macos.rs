@@ -122,6 +122,11 @@ pub fn pictures_dir() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("HOME")?).join("Pictures"))
 }
 
+/// Opens a page in the browser of the user.
+pub fn open_link(url: &str) {
+    let _ = Command::new("open").arg(url).spawn();
+}
+
 /// Shows a saved file in Finder.
 pub fn reveal_file(path: &std::path::Path) {
     let _ = Command::new("open").arg("-R").arg(path).spawn();

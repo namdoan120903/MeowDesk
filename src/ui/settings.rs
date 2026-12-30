@@ -1,14 +1,14 @@
-//! The Settings tab: a list of switches.
+//! The Settings tab: a list of switches, and the version of the app.
 
 use super::{
     canvas::{bold, regular, Area},
-    theme::{MUTED, PINK, ROW_HOVER, RULE, SWITCH_KNOB_ON, SWITCH_OFF, WHITE},
+    theme::{MUTED, PINK, ROW_HOVER, RULE, SWITCH_KNOB_ON, SWITCH_OFF, TILE, TILE_HOVER, WHITE},
     HitTarget, UiPanel, LEFT, WIDTH,
 };
 use crate::domain::types::{EngineSnapshot, SmartFocusConsent, UserSettings};
 
 const TOP: f32 = 93.;
-const ROW: f32 = 44.;
+const ROW: f32 = 39.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Switch {
@@ -86,6 +86,16 @@ impl UiPanel {
             let on = switch.is_on(&snap.settings);
             self.switch_row(y, switch.texts(), on, HitTarget::Switch(switch));
         }
+
+        let y = TOP + Switch::ALL.len() as f32 * ROW;
+        self.canvas.rect(Area::new(LEFT, y, WIDTH, 1.), RULE);
+        let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+        let line = Area::new(20., y + 6., 130., 28.);
+        self.canvas.text_left(version, line, regular(12., MUTED));
+        let button = Area::new(202., y + 6., 138., 28.);
+        self.button(button, 14., [TILE, TILE_HOVER], HitTarget::ShowUpdates);
+        self.canvas
+            .label("Check for updates", button, bold(12.5, WHITE));
     }
 
     pub(super) fn switch_row(
@@ -95,12 +105,12 @@ impl UiPanel {
         on: bool,
         target: HitTarget,
     ) {
-        let row = Area::new(LEFT, y + 3., WIDTH, ROW - 5.);
+        let row = Area::new(LEFT, y + 2., WIDTH, ROW - 3.);
         if self.hit(row, target) {
             self.canvas.round_rect(row, 10., ROW_HOVER);
         }
-        self.canvas.text(title, (20., y + 6.), bold(13.5, WHITE));
-        self.canvas.text(hint, (20., y + 23.), regular(12., MUTED));
+        self.canvas.text(title, (20., y + 4.), bold(13.5, WHITE));
+        self.canvas.text(hint, (20., y + 20.), regular(12., MUTED));
 
         let (track, knob, knob_x) = if on {
             (PINK, SWITCH_KNOB_ON, 322.)
@@ -108,8 +118,8 @@ impl UiPanel {
             (SWITCH_OFF, WHITE, 306.5)
         };
         self.canvas
-            .round_rect(Area::new(304., y + 12.5, 36., 20.), 10., track);
+            .round_rect(Area::new(304., y + 9.5, 36., 20.), 10., track);
         self.canvas
-            .round_rect(Area::new(knob_x, y + 15., 15., 15.), 7.5, knob);
+            .round_rect(Area::new(knob_x, y + 12., 15., 15.), 7.5, knob);
     }
 }

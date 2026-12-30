@@ -7,7 +7,7 @@ use std::{
     slice,
 };
 
-use meodesk::platform::Rect;
+use meodesk::platform::{is_under_fullscreen_app, Rect};
 use resvg::tiny_skia::Pixmap;
 use windows_sys::core::PCWSTR;
 use windows_sys::Win32::{
@@ -19,10 +19,10 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, GetWindowLongW, LoadCursorW, RegisterClassW,
-        SetWindowLongW, SetWindowPos, ShowWindow, UpdateLayeredWindow, GWL_EXSTYLE,
-        SHOW_WINDOW_CMD, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, ULW_ALPHA, WINDOW_EX_STYLE,
-        WNDCLASSW, WNDPROC, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-        WS_POPUP,
+        SetWindowLongW, SetWindowPos, ShowWindow, UpdateLayeredWindow, GWL_EXSTYLE, HWND_TOPMOST,
+        SHOW_WINDOW_CMD, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, ULW_ALPHA,
+        WINDOW_EX_STYLE, WNDCLASSW, WNDPROC, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT, WS_POPUP,
     },
 };
 
@@ -215,6 +215,17 @@ impl LayeredWindow {
         let flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER;
         // SAFETY: this type owns the window.
         unsafe { SetWindowPos(self.handle, null_mut(), pos.0, pos.1, 0, 0, flags) };
+    }
+
+    /// Comes back above a game that also asked to be on top. Does nothing otherwise, so the
+    /// window never competes with menus, and never takes the focus.
+    pub fn stay_above_games(&self) {
+        if !is_under_fullscreen_app(self.handle, self.rect()) {
+            return;
+        }
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        // SAFETY: this type owns the window.
+        unsafe { SetWindowPos(self.handle, HWND_TOPMOST, 0, 0, 0, 0, flags) };
     }
 
     /// Shows a picture of the current size, with `alpha` on top of its own transparency.

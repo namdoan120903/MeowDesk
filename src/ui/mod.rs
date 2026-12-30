@@ -62,6 +62,8 @@ pub enum PanelAction {
     HearSounds,
     AlignCats,
     ShareWeek,
+    /// Open the page with the newest version.
+    ShowUpdates,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +107,7 @@ enum HitTarget {
     TypingSound(TypingSound),
     Volume(Volume),
     Switch(Switch),
+    ShowUpdates,
 }
 
 pub struct UiPanel {
@@ -322,6 +325,7 @@ impl UiPanel {
             HitTarget::Volume(volume) => return update(&|s| s.volume = volume),
 
             HitTarget::Switch(switch) => return update(&|s| switch.flip(s)),
+            HitTarget::ShowUpdates => return PanelAction::ShowUpdates,
         }
         PanelAction::None
     }

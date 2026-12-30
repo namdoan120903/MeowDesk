@@ -1,7 +1,6 @@
-use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use std::{
@@ -9,41 +8,43 @@ use std::{
     ptr::{null, null_mut},
 };
 
-use windows_sys::Win32::Foundation::{ERROR_SUCCESS, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, POINT};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::{
-    GetRawInputBuffer,
-    KeyboardAndMouse::{GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_LBUTTON, VK_PACKET, VK_RBUTTON},
+    GetRawInputBuffer, GetRawInputData,
+    KeyboardAndMouse::{
+        GetAsyncKeyState, VK_BACK, VK_CONTROL, VK_LBUTTON, VK_LCONTROL, VK_LMENU, VK_LSHIFT,
+        VK_MENU, VK_PACKET, VK_RBUTTON, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_SHIFT,
+    },
     RegisterRawInputDevices,
     XboxController::{
         XInputGetState, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE,
         XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE, XINPUT_GAMEPAD_TRIGGER_THRESHOLD, XINPUT_GAMEPAD_X,
         XINPUT_GAMEPAD_Y, XINPUT_STATE, XUSER_MAX_COUNT,
     },
-    RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIM_TYPEMOUSE,
+    RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD,
+    RIM_TYPEMOUSE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
-    GetSystemMetrics, MsgWaitForMultipleObjectsEx, PeekMessageW, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, HWND_MESSAGE, KBDLLHOOKSTRUCT,
-    LLKHF_INJECTED, MSG, PM_NOREMOVE, PM_REMOVE, QS_POSTMESSAGE, QS_RAWINPUT, QS_SENDMESSAGE,
+    CreateWindowExW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, GetSystemMetrics,
+    MsgWaitForMultipleObjectsEx, PeekMessageW, PostThreadMessageW, HWND_MESSAGE, MSG, PM_NOREMOVE,
+    PM_REMOVE, QS_POSTMESSAGE, QS_RAWINPUT, QS_SENDMESSAGE, RI_KEY_BREAK, RI_KEY_E0,
     RI_MOUSE_HWHEEL, RI_MOUSE_LEFT_BUTTON_DOWN, RI_MOUSE_RIGHT_BUTTON_DOWN, RI_MOUSE_WHEEL,
-    SM_SWAPBUTTON, WH_KEYBOARD_LL, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
-    WM_SYSKEYUP,
+    SM_SWAPBUTTON, WM_INPUT, WM_QUIT,
 };
 
 use super::input::{KeyTracker, Paw, SharedInput};
 use super::{GamepadState, TapKind};
 use crate::domain::types::InputDelta;
 
-struct HookShared {
+struct InputShared {
     input: SharedInput,
     ui_thread: u32,
     waiting: AtomicBool,
     stop: AtomicBool,
 }
 
-impl HookShared {
+impl InputShared {
     // Coalesce input while the window thread is already awake.
     fn notify_ui(&self) {
         if !self.waiting.swap(true, Ordering::AcqRel)
@@ -99,13 +100,6 @@ fn cursor_now() -> Option<(i32, i32)> {
     (unsafe { GetCursorPos(&mut at) } != 0).then_some((at.x, at.y))
 }
 
-static HOOK_SHARED: OnceLock<Arc<HookShared>> = OnceLock::new();
-
-thread_local! {
-    static KEYS: RefCell<KeyTracker> = const { RefCell::new(KeyTracker::new()) };
-    static SEEN: RefCell<SeenKeys> = const { RefCell::new(SeenKeys([false; 256])) };
-}
-
 /// The paw nearest to a key, or `None` for keys in the middle.
 fn paw_for_key(virtual_key: u32) -> Option<Paw> {
     match virtual_key {
@@ -135,63 +129,186 @@ fn paw_for_key(virtual_key: u32) -> Option<Paw> {
     }
 }
 
-/// Whether an input method such as UniKey sent this key to put a letter with accents in place of
-/// the typed ones. Other keys from programs count, because remote desktops send them too. Text
-/// that a remote keyboard sends as whole letters looks the same as this, and is not counted.
-fn is_correction(key: &KBDLLHOOKSTRUCT) -> bool {
-    key.flags & LLKHF_INJECTED != 0 && [VK_BACK, VK_PACKET].map(u32::from).contains(&key.vkCode)
+/// A key that went down or up.
+#[derive(Clone, Copy)]
+struct KeyEvent {
+    /// The virtual key, with left and right told apart.
+    key: u32,
+    is_down: bool,
+    /// A program sent it. Keys from a keyboard name their device.
+    is_sent: bool,
 }
 
-/// The keys whose press reached this app.
-struct SeenKeys([bool; 256]);
+impl KeyEvent {
+    /// Returns `None` for the fake keys that some keyboards send around real ones.
+    fn new(key: u16, scan_code: u16, flags: u32, is_sent: bool) -> Option<Self> {
+        const RIGHT_SHIFT: u16 = 0x36;
+        let is_extended = flags & RI_KEY_E0 != 0;
+        let key = match key {
+            0 | 0xFF.. => return None,
+            VK_SHIFT if scan_code == RIGHT_SHIFT => VK_RSHIFT,
+            VK_SHIFT => VK_LSHIFT,
+            VK_CONTROL if is_extended => VK_RCONTROL,
+            VK_CONTROL => VK_LCONTROL,
+            VK_MENU if is_extended => VK_RMENU,
+            VK_MENU => VK_LMENU,
+            other => other,
+        };
+        Some(Self {
+            key: key.into(),
+            is_down: flags & RI_KEY_BREAK == 0,
+            is_sent,
+        })
+    }
 
-impl SeenKeys {
-    /// Returns true when a key goes up that never came down. An input method that gets the keys
-    /// first keeps the press of an accent key to itself, but the user did type it.
-    fn missed_press(&mut self, key: &KBDLLHOOKSTRUCT, is_down: bool) -> bool {
-        // Programs may lift a key that the user still holds, so only the real release counts.
-        if !is_down && key.flags & LLKHF_INJECTED != 0 {
-            return false;
-        }
-        let seen = std::mem::replace(&mut self.0[(key.vkCode & 0xFF) as usize], is_down);
-        !is_down && !seen
+    /// Whether an input method such as UniKey sent this key to put a letter with accents in place
+    /// of the typed ones. Other keys from programs count, because remote desktops send them too.
+    fn is_correction(self) -> bool {
+        self.is_sent && [VK_BACK, VK_PACKET].map(u32::from).contains(&self.key)
     }
 }
 
-unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if code >= 0 && lparam != 0 {
-        // SAFETY: Windows passes a valid key event when the code is not negative.
-        let event = unsafe { &*(lparam as *const KBDLLHOOKSTRUCT) };
-        if let Some(shared) = HOOK_SHARED.get().filter(|_| !is_correction(event)) {
-            let key = event.vkCode;
-            let now = shared.input.now_ms();
-            let press = || {
-                let press = |keys: &mut KeyTracker| keys.press(key, paw_for_key(key), now);
-                if let Some(tap) = KEYS.with_borrow_mut(press) {
+/// How long after a correction the key that caused it may come up.
+const CORRECTED_KEY_MS: u64 = 1_000;
+
+/// Finds out what the user typed. An input method keeps the press of an accent key to itself, and
+/// then only its correction and the release arrive here. The correction comes at once, so it
+/// stands for the press. Without one, the release does.
+struct Keyboard {
+    tracker: KeyTracker,
+    /// The keys whose press reached this app.
+    seen: [bool; 256],
+    /// When a correction stood for a press whose release did not come yet.
+    corrected_at: Option<u64>,
+}
+
+impl Keyboard {
+    const fn new() -> Self {
+        Self {
+            tracker: KeyTracker::new(),
+            seen: [false; 256],
+            corrected_at: None,
+        }
+    }
+
+    /// Returns the paw that goes down, and the one that goes up after it.
+    fn handle(&mut self, event: KeyEvent, now: u64) -> [Option<TapKind>; 2] {
+        let KeyEvent { key, is_down, .. } = event;
+        let is_recent = |at: u64| now.saturating_sub(at) < CORRECTED_KEY_MS;
+        if event.is_correction() {
+            // One correction is many keys.
+            if !is_down || self.corrected_at.is_some_and(is_recent) {
+                return [None; 2];
+            }
+            self.corrected_at = Some(now);
+            // Nothing tells which key it was, so the paws take turns.
+            let down = self.tracker.press(key, None, now);
+            return [down, self.tracker.release(key, now)];
+        }
+        if is_down {
+            self.seen[(key & 0xFF) as usize] = true;
+            return [self.tracker.press(key, paw_for_key(key), now), None];
+        }
+        // Programs may lift a key that the user still holds, so only the real release counts.
+        let was_missed = !event.is_sent && !std::mem::take(&mut self.seen[(key & 0xFF) as usize]);
+        let down = if was_missed && !self.corrected_at.take().is_some_and(is_recent) {
+            self.tracker.press(key, paw_for_key(key), now)
+        } else {
+            None
+        };
+        [down, self.tracker.release(key, now)]
+    }
+}
+
+/// Makes a window that nobody sees, which gets all input of one kind: 2 for mice, 6 for
+/// keyboards. It works while other apps are in front.
+fn listen_to(kind: u16) -> Option<HWND> {
+    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+    // SAFETY: the class name ends with a null and outlives the call.
+    let window = unsafe {
+        CreateWindowExW(
+            0,
+            class.as_ptr(),
+            null(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            null_mut(),
+            null(),
+        )
+    };
+    if window.is_null() {
+        return None;
+    }
+    let device = RAWINPUTDEVICE {
+        usUsagePage: 1, // Generic desktop controls
+        usUsage: kind,
+        dwFlags: RIDEV_INPUTSINK,
+        hwndTarget: window,
+    };
+    // SAFETY: `device` is a live local, and the window belongs to this thread.
+    unsafe {
+        if RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) == 0 {
+            DestroyWindow(window);
+            return None;
+        }
+    }
+    Some(window)
+}
+
+/// Reads the key from a `WM_INPUT` message.
+fn key_event(message: LPARAM) -> Option<KeyEvent> {
+    // SAFETY: zero is valid for every field, and `size` is the real size of the local. Windows
+    // fills in the part of the union that `dwType` names.
+    unsafe {
+        let mut raw: RAWINPUT = zeroed();
+        let mut size = size_of::<RAWINPUT>() as u32;
+        let header = size_of::<RAWINPUTHEADER>() as u32;
+        let to = (&raw mut raw).cast();
+        let read = GetRawInputData(message as _, RID_INPUT, to, &mut size, header);
+        if read == u32::MAX || raw.header.dwType != RIM_TYPEKEYBOARD {
+            return None;
+        }
+        let key = raw.data.keyboard;
+        let is_sent = raw.header.hDevice.is_null();
+        KeyEvent::new(key.VKey, key.MakeCode, key.Flags.into(), is_sent)
+    }
+}
+
+/// Listens to the keyboard. Unlike a keyboard hook, this can never slow down typing, and Windows
+/// does not take it away when the computer is busy.
+fn run_keyboard_thread(shared: &InputShared) {
+    let Some(window) = listen_to(6) else {
+        return;
+    };
+    let mut keyboard = Keyboard::new();
+    // SAFETY: zero is valid for a message, `msg` is a live local, and the window belongs to
+    // this thread.
+    unsafe {
+        let mut msg: MSG = zeroed();
+        while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+            let event = (msg.message == WM_INPUT).then(|| key_event(msg.lParam));
+            if let Some(event) = event.flatten() {
+                let [down, up] = keyboard.handle(event, shared.input.now_ms());
+                if let Some(tap) = down {
                     shared.input.key_pressed(tap);
+                }
+                if let Some(lift) = up {
+                    shared.input.key_released(lift);
+                }
+                if down.or(up).is_some() {
                     shared.notify_ui();
                 }
-            };
-            match wparam as u32 {
-                WM_KEYDOWN | WM_SYSKEYDOWN => {
-                    SEEN.with_borrow_mut(|seen| seen.missed_press(event, true));
-                    press();
-                }
-                WM_KEYUP | WM_SYSKEYUP => {
-                    if SEEN.with_borrow_mut(|seen| seen.missed_press(event, false)) {
-                        press();
-                    }
-                    if let Some(lift) = KEYS.with_borrow_mut(|keys| keys.release(key, now)) {
-                        shared.input.key_released(lift);
-                        shared.notify_ui();
-                    }
-                }
-                _ => {}
             }
+            // Also releases the data of the input.
+            DispatchMessageW(&msg);
         }
+        DestroyWindow(window);
     }
-    // SAFETY: these are the arguments that Windows gave to this hook.
-    unsafe { CallNextHookEx(null_mut(), code, wparam, lparam) }
 }
 
 /// How long mouse events may gather before they are read together.
@@ -205,35 +322,10 @@ const QUIT_CHECK_MS: u32 = 1000;
 ///
 /// # Safety
 /// The calling thread must not use other windows, because all their messages are handled here.
-unsafe fn run_mouse_thread(shared: &HookShared) {
-    let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
-    let h = CreateWindowExW(
-        0,
-        class.as_ptr(),
-        null(),
-        0,
-        0,
-        0,
-        0,
-        0,
-        HWND_MESSAGE,
-        null_mut(),
-        null_mut(),
-        null(),
-    );
-    if h.is_null() {
+unsafe fn run_mouse_thread(shared: &InputShared) {
+    let Some(h) = listen_to(2) else {
         return;
-    }
-    let mouse = RAWINPUTDEVICE {
-        usUsagePage: 1, // Generic desktop controls
-        usUsage: 2,     // Mouse
-        dwFlags: RIDEV_INPUTSINK,
-        hwndTarget: h,
     };
-    if RegisterRawInputDevices(&mouse, 1, size_of::<RAWINPUTDEVICE>() as u32) == 0 {
-        DestroyWindow(h);
-        return;
-    }
     // Holds u64 so every entry has the alignment that Windows requires.
     let mut buffer = [0_u64; 1024];
     loop {
@@ -346,7 +438,7 @@ fn is_gamepad_busy(gp: &windows_sys::Win32::UI::Input::XboxController::XINPUT_GA
 }
 
 /// Polls connected XInput (Xbox) controllers on a lightweight background thread.
-fn run_gamepad_thread(shared: &HookShared) {
+fn run_gamepad_thread(shared: &InputShared) {
     let left_dz = XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE as f32;
 
     let mut active_slot: Option<u32> = None;
@@ -468,9 +560,9 @@ fn run_gamepad_thread(shared: &HookShared) {
     }
 }
 
-pub struct Win32InputHook {
-    shared: Arc<HookShared>,
-    /// The keyboard hook thread and the mouse thread. They are separate so that
+pub struct Win32Input {
+    shared: Arc<InputShared>,
+    /// One thread for each kind of device. They are separate so that
     /// gathering mouse input never delays a key press.
     threads: Mutex<Vec<(u32, JoinHandle<()>)>>,
 }
@@ -498,32 +590,18 @@ fn spawn_input_thread(name: &str, run: impl FnOnce() + Send + 'static) -> (u32, 
     )
 }
 
-impl Win32InputHook {
+impl Win32Input {
     pub fn start(taps: SyncSender<TapKind>) -> Self {
-        let shared = HOOK_SHARED
-            .get_or_init(|| {
-                Arc::new(HookShared {
-                    input: SharedInput::new(taps, cursor_now().unwrap_or_default()),
-                    // SAFETY: no preconditions.
-                    ui_thread: unsafe { GetCurrentThreadId() },
-                    waiting: AtomicBool::new(false),
-                    stop: AtomicBool::new(false),
-                })
-            })
-            .clone();
-        shared.stop.store(false, Ordering::Release);
-
-        // SAFETY: the hook is a static function, and this thread removes it before it ends.
-        let keyboard = spawn_input_thread("win32-keyboard-hook", || unsafe {
-            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook_proc), null_mut(), 0);
-            let mut msg: MSG = zeroed();
-            while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-            if !hook.is_null() {
-                UnhookWindowsHookEx(hook);
-            }
+        let shared = Arc::new(InputShared {
+            input: SharedInput::new(taps, cursor_now().unwrap_or_default()),
+            // SAFETY: no preconditions.
+            ui_thread: unsafe { GetCurrentThreadId() },
+            waiting: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+        });
+        let for_keyboard = shared.clone();
+        let keyboard = spawn_input_thread("win32-keyboard-input", move || {
+            run_keyboard_thread(&for_keyboard)
         });
         let for_mouse = shared.clone();
         // SAFETY: the new thread has no other windows.
@@ -593,7 +671,7 @@ impl Win32InputHook {
     }
 }
 
-impl Drop for Win32InputHook {
+impl Drop for Win32Input {
     fn drop(&mut self) {
         self.shutdown();
     }
@@ -611,36 +689,110 @@ mod tests {
         assert_eq!(paw_for_key(space), None);
     }
 
-    fn key(code: u32, flags: u32) -> KBDLLHOOKSTRUCT {
-        KBDLLHOOKSTRUCT {
-            vkCode: code,
-            scanCode: 0,
-            flags,
-            time: 0,
-            dwExtraInfo: 0,
+    const S: u32 = 0x53;
+    const DOWN: bool = true;
+    const UP: bool = false;
+
+    /// Whether a press is counted for this event of a real key.
+    fn types(keyboard: &mut Keyboard, key: u32, is_down: bool, now: u64) -> bool {
+        let event = KeyEvent {
+            key,
+            is_down,
+            is_sent: false,
+        };
+        keyboard.handle(event, now)[0].is_some()
+    }
+
+    /// The same for a key that a program sends.
+    fn sends(keyboard: &mut Keyboard, key: u16, is_down: bool, now: u64) -> bool {
+        let event = KeyEvent {
+            key: key.into(),
+            is_down,
+            is_sent: true,
+        };
+        keyboard.handle(event, now)[0].is_some()
+    }
+
+    #[test]
+    fn left_and_right_are_told_apart() {
+        let key = |key, scan, flags| KeyEvent::new(key, scan, flags, false).map(|e| e.key);
+        for (event, side) in [
+            (key(VK_SHIFT, 0x2A, 0), VK_LSHIFT),
+            (key(VK_SHIFT, 0x36, 0), VK_RSHIFT),
+            (key(VK_CONTROL, 0x1D, 0), VK_LCONTROL),
+            (key(VK_CONTROL, 0x1D, RI_KEY_E0), VK_RCONTROL),
+            (key(VK_MENU, 0x38, 0), VK_LMENU),
+            (key(VK_MENU, 0x38, RI_KEY_E0 | RI_KEY_BREAK), VK_RMENU),
+        ] {
+            assert_eq!(event, Some(side.into()));
         }
+        assert_eq!(key(0xFF, 0x2A, RI_KEY_E0), None, "a fake key");
     }
 
     #[test]
     fn a_press_that_an_input_method_kept_is_noticed_at_the_release() {
-        let (mut seen, s) = (SeenKeys([false; 256]), 0x53);
-        assert!(!seen.missed_press(&key(s, 0), true));
-        assert!(!seen.missed_press(&key(s, 0), true), "a repeat");
-        assert!(!seen.missed_press(&key(s, 0), false));
-        assert!(seen.missed_press(&key(s, 0), false));
+        let mut keys = Keyboard::new();
+        assert!(types(&mut keys, S, DOWN, 0));
+        assert!(!types(&mut keys, S, DOWN, 30), "a repeat");
+        assert!(!types(&mut keys, S, UP, 60));
+        assert!(types(&mut keys, S, UP, 200));
         // A program lifts the key while the user holds it.
-        assert!(!seen.missed_press(&key(s, 0), true));
-        assert!(!seen.missed_press(&key(s, LLKHF_INJECTED), false));
-        assert!(!seen.missed_press(&key(s, 0), false));
+        assert!(types(&mut keys, S, DOWN, 300));
+        assert!(!sends(&mut keys, S as u16, UP, 310));
+        assert!(!types(&mut keys, S, UP, 400));
     }
 
     #[test]
-    fn keys_from_an_input_method_do_not_count() {
-        let (a, back, packet) = (0x41, u32::from(VK_BACK), u32::from(VK_PACKET));
-        assert!(is_correction(&key(back, LLKHF_INJECTED)));
-        assert!(is_correction(&key(packet, LLKHF_INJECTED)));
-        assert!(!is_correction(&key(back, 0)));
-        assert!(!is_correction(&key(a, LLKHF_INJECTED)));
+    fn an_accent_key_counts_once_and_as_soon_as_its_letter_changes() {
+        let mut keys = Keyboard::new();
+        for start in [0, 200, 400] {
+            assert!(sends(&mut keys, VK_BACK, DOWN, start));
+            for (key, is_down) in [(VK_BACK, UP), (VK_PACKET, DOWN), (VK_PACKET, UP)] {
+                assert!(!sends(&mut keys, key, is_down, start + 1));
+            }
+            assert!(!types(&mut keys, S, UP, start + 80));
+        }
+        // The next accent key goes down before the first one is up.
+        assert!(sends(&mut keys, VK_BACK, DOWN, 600));
+        assert!(!sends(&mut keys, VK_BACK, DOWN, 650));
+        assert!(!types(&mut keys, S, UP, 660));
+        assert!(types(&mut keys, 0x46, UP, 700));
+    }
+
+    #[test]
+    fn letters_from_a_program_do_not_hide_a_later_key() {
+        let mut keys = Keyboard::new();
+        assert!(sends(&mut keys, VK_PACKET, DOWN, 0));
+        assert!(types(&mut keys, S, UP, CORRECTED_KEY_MS));
+        // Keys that a remote desktop sends are typed by the user.
+        assert!(sends(&mut keys, 0x41, DOWN, 2_000));
+    }
+
+    /// Presses F24, which does nothing: cargo test --lib -- --ignored a_key_arrives
+    #[test]
+    #[ignore]
+    fn a_key_arrives_from_windows() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+            SendInput, INPUT, INPUT_KEYBOARD, KEYEVENTF_KEYUP, VK_F24,
+        };
+        let (sender, taps) = std::sync::mpsc::sync_channel(16);
+        let input = Win32Input::start(sender);
+        thread::sleep(Duration::from_millis(200));
+        for flags in [0, KEYEVENTF_KEYUP] {
+            // SAFETY: zero is valid for every field, and the size is the real one.
+            unsafe {
+                let mut key: INPUT = zeroed();
+                key.r#type = INPUT_KEYBOARD;
+                key.Anonymous.ki.wVk = VK_F24;
+                key.Anonymous.ki.dwFlags = flags;
+                let sent = SendInput(1, &key, size_of::<INPUT>() as i32);
+                assert_eq!(sent, 1, "no keys can be sent while the screen is locked");
+            }
+            let tap = taps.recv_timeout(Duration::from_secs(1)).unwrap();
+            let is_lift = matches!(tap, TapKind::LeftPawUp | TapKind::RightPawUp);
+            assert_eq!(is_lift, flags == KEYEVENTF_KEYUP);
+        }
+        input.shutdown();
     }
 
     #[test]

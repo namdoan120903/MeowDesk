@@ -801,6 +801,7 @@ impl App {
         else {
             return;
         };
+        self.stay_above_games();
         if let Some(cat) = tick.break_due {
             let rect = self.pets[cat].rect();
             let area = work_area_near(rect).unwrap_or(self.session.area);
@@ -813,6 +814,21 @@ impl App {
             |p: &Panel| !p.visible && p.hidden_since.elapsed() >= DESTROY_HIDDEN_PANEL_AFTER;
         if self.panel.as_ref().is_some_and(unused) {
             self.panel = None;
+        }
+    }
+
+    /// Keeps the cats visible in games, unless the user wants them to step aside.
+    fn stay_above_games(&self) {
+        // An open panel belongs above the cats.
+        let panel_open = self.panel.as_ref().is_some_and(|p| p.visible);
+        if panel_open || self.session.settings().hide_in_fullscreen {
+            return;
+        }
+        for pet in self.pets.iter().filter(|p| p.painted && !p.state.away) {
+            pet.window.stay_above_games();
+        }
+        if let Some(nudge) = &self.nudge {
+            nudge.window.stay_above_games();
         }
     }
 

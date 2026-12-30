@@ -70,6 +70,11 @@ pub fn pictures_dir() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
 }
 
+/// Opens a page in the browser of the user.
+pub fn open_link(url: &str) {
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
 /// Opens the folder that holds a saved file.
 pub fn reveal_file(path: &std::path::Path) {
     if let Some(dir) = path.parent() {

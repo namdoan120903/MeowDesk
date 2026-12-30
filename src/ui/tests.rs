@@ -436,6 +436,8 @@ fn every_switch_is_visible_and_changes_only_itself() {
             assert_eq!(changed, other == switch, "{switch:?} and {other:?}");
         }
     }
+    let action = click(&mut ui, &HitTarget::ShowUpdates, &snap);
+    assert_eq!(action, PanelAction::ShowUpdates);
 }
 
 #[test]

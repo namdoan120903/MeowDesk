@@ -23,22 +23,23 @@ mod linux;
 pub use {
     win32_autostart::set_auto_start,
     win32_focus::sample_foreground_app,
-    win32_input::Win32InputHook as PlatformInputHook,
+    win32_input::Win32Input as PlatformInputHook,
     win32_window::{
-        pictures_dir, query_primary_work_area, reveal_file, work_area_near, FullscreenWatch,
+        is_under_fullscreen_app, open_link, pictures_dir, query_primary_work_area, reveal_file,
+        work_area_near, FullscreenWatch,
     },
 };
 
 #[cfg(target_os = "macos")]
 pub use macos::{
-    animations_enabled, pictures_dir, query_primary_work_area, reveal_file, sample_foreground_app,
-    set_auto_start, wake_main_loop, work_area_near, FocusedApp, FullscreenWatch,
-    MacInputHook as PlatformInputHook,
+    animations_enabled, open_link, pictures_dir, query_primary_work_area, reveal_file,
+    sample_foreground_app, set_auto_start, wake_main_loop, work_area_near, FocusedApp,
+    FullscreenWatch, MacInputHook as PlatformInputHook,
 };
 
 #[cfg(target_os = "linux")]
 pub use linux::{
-    animations_enabled, asked_to_quit, hear_quit_signals, pictures_dir, prefer_x11,
+    animations_enabled, asked_to_quit, hear_quit_signals, open_link, pictures_dir, prefer_x11,
     query_primary_work_area, reveal_file, sample_foreground_app, set_auto_start, work_area_near,
     FullscreenWatch, LinuxInputHook as PlatformInputHook,
 };

@@ -68,7 +68,7 @@ All recorded on real keyboards. And each of the 9 cats has its own voice, from a
 
 - **It never records what you type.** A key press moves a paw and adds one to a counter. That's all.
 - **It never shows which key you pressed**, so it gives nothing away on calls or streams.
-- **Nothing leaves your computer.** There is no network code at all, not even an update check. [Read the source](src).
+- **Nothing leaves your computer.** There is no network code at all. **Check for updates** only opens the download page in your browser. [Read the source](src).
 - **App activity is off** unless you turn it on.
 
 ## ⚙️ Under the hood
@@ -78,7 +78,7 @@ For the curious: **100% Rust. No Electron, no WebView, no game engine.**
 | Part | How it works |
 |---|---|
 | **Drawing** | SVG art, rendered with [resvg](https://github.com/linebender/resvg) into see-through windows |
-| **Windows** | Win32 directly, with raw input for the mouse and XInput for controllers |
+| **Windows** | Win32 directly, with raw input for the keyboard and mouse, and XInput for controllers |
 | **macOS and Linux** | [tao](https://github.com/tauri-apps/tao) windows, with native input code for each system |
 | **Size** | One program, with all the art, fonts, and sounds inside |
 
@@ -132,7 +132,7 @@ If you turned on click-through and see no tray icon to turn it off, start MeowDe
 
 <br/>
 
-To update, install the new file over the old one. On Linux and macOS, open MeowDesk again after that.
+To see if there is a new version, open **Settings** and choose **Check for updates**. It opens the download page in your browser. Then install the new file over the old one. On Linux and macOS, open MeowDesk again after that.
 
 The [release page](https://github.com/namdoan120903/MeowDesk/releases/latest) also has `MeowDesk-Windows-x64.exe`, which runs as it is, `MeowDesk-Linux-x64.tar.gz` for other Linux systems with GTK 3, and `SHA256SUMS.txt` to check your download.
 
@@ -143,7 +143,7 @@ The [release page](https://github.com/namdoan120903/MeowDesk/releases/latest) al
 
 <br/>
 
-Settings and daily counts are plain JSON files that you can read or delete. If you turn on app activity, the names of the apps you use and for how long are saved there too. Hiding for full-screen apps only checks the size, state, and type of the front window, never its name or title.
+Settings and daily counts are plain JSON files that you can read or delete. If you turn on app activity, the names of the apps you use and for how long are saved there too. Checking for full-screen apps only reads the size, state, and type of windows, never their names or titles.
 
 | | Folder |
 |---|---|
