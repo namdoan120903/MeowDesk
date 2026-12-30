@@ -12,18 +12,22 @@ mod native {
     use core_graphics::image::CGImage;
     use foreign_types_shared::ForeignType;
     use objc2::runtime::{AnyObject, Bool};
-    use objc2::{msg_send, sel};
+    use objc2::{class, msg_send, sel};
     use resvg::tiny_skia::Pixmap;
     use std::cell::Cell;
     use std::sync::Arc;
     use tao::platform::macos::WindowExtMacOS;
     use tao::window::Window;
 
-    #[derive(Default)]
+    #[link(name = "QuartzCore", kind = "framework")]
+    extern "C" {}
+
     pub struct NativeSurface {
         click_through: Cell<bool>,
         /// What the window was last told about clicks.
         passes: Cell<Option<bool>>,
+        /// Reused across frames so `CGColorSpaceCreateWithName` is not called every frame.
+        color_space: CGColorSpace,
     }
 
     impl NativeSurface {
@@ -38,7 +42,14 @@ mod native {
                     let _: () = msg_send![ns_view, setLayerContentsRedrawPolicy: 0_isize];
                 }
             }
-            Self::default()
+            // SAFETY: `kCGColorSpaceSRGB` is a system constant.
+            let color_space = CGColorSpace::create_with_name(unsafe { kCGColorSpaceSRGB })
+                .unwrap_or_else(CGColorSpace::create_device_rgb);
+            Self {
+                click_through: Cell::new(false),
+                passes: Cell::new(None),
+                color_space,
+            }
         }
 
         /// Puts a window above normal windows and next to full-screen apps, without animations
@@ -93,48 +104,50 @@ mod native {
         }
 
         pub fn present_with_alpha(&mut self, window: &Window, pixmap: &Pixmap, alpha: u8) {
-            if alpha == u8::MAX {
-                self.present(window, pixmap);
-            } else {
-                let mut picture = pixmap.clone();
-                for v in picture.data_mut() {
-                    *v = (u16::from(*v) * u16::from(alpha) / 255) as u8;
-                }
-                self.present(window, &picture);
-            }
-        }
-
-        pub fn present(&mut self, window: &Window, pixmap: &Pixmap) {
             let w = pixmap.width() as usize;
             let h = pixmap.height() as usize;
-            let provider = CGDataProvider::from_buffer(Arc::new(pixmap.data().to_vec()));
-            let cs =
-                // SAFETY: a constant of the system.
-                CGColorSpace::create_with_name(unsafe { kCGColorSpaceSRGB })
-                    .unwrap_or_else(CGColorSpace::create_device_rgb);
+            let bytes = if alpha == u8::MAX {
+                pixmap.data().to_vec()
+            } else {
+                let a = u16::from(alpha);
+                pixmap
+                    .data()
+                    .iter()
+                    .map(|&v| (u16::from(v) * a / 255) as u8)
+                    .collect()
+            };
+            let provider = CGDataProvider::from_buffer(Arc::new(bytes));
             let image = CGImage::new(
                 w,
                 h,
                 8,
                 32,
                 w * 4,
-                &cs,
+                &self.color_space,
                 kCGBitmapByteOrderDefault | kCGImageAlphaPremultipliedLast,
                 &provider,
                 false,
                 kCGRenderingIntentDefault,
             );
-            // SAFETY: as above, and the layer retains the image.
+            // SAFETY: as above, and the layer retains the image. Disabling implicit Core
+            // Animation actions prevents a 0.25s crossfade transaction on every frame update.
             unsafe {
                 let ns_view = window.ns_view() as *mut AnyObject;
                 if !ns_view.is_null() {
                     let layer: *mut AnyObject = msg_send![ns_view, layer];
                     if !layer.is_null() {
                         let ptr = image.as_ptr() as *const AnyObject;
+                        let _: () = msg_send![class!(CATransaction), begin];
+                        let _: () = msg_send![class!(CATransaction), setDisableActions: Bool::YES];
                         let _: () = msg_send![layer, setContents: ptr];
+                        let _: () = msg_send![class!(CATransaction), commit];
                     }
                 }
             }
+        }
+
+        pub fn present(&mut self, window: &Window, pixmap: &Pixmap) {
+            self.present_with_alpha(window, pixmap, u8::MAX);
         }
     }
 }

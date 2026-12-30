@@ -4,9 +4,19 @@
 //! closes them when it has been quiet for a while. Silence plays a little longer, because wireless
 //! headphones fall asleep without it and then swallow the next key.
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod mixer;
+
+#[cfg(target_os = "macos")]
+mod voice_unix;
+
 #[cfg_attr(windows, path = "voice_windows.rs")]
 #[cfg_attr(target_os = "linux", path = "voice_linux.rs")]
-#[cfg_attr(all(not(windows), not(target_os = "linux")), path = "voice_unix.rs")]
+#[cfg_attr(target_os = "macos", path = "voice_macos.rs")]
+#[cfg_attr(
+    all(not(windows), not(target_os = "linux"), not(target_os = "macos")),
+    path = "voice_unix.rs"
+)]
 mod voice;
 
 use std::{

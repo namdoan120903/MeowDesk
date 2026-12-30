@@ -254,6 +254,13 @@ fn paw_for_key(keycode: u32) -> Option<Paw> {
 struct HookShared {
     input: SharedInput,
     running: AtomicBool,
+    /// True while a `CGEventTap` is actively delivering cursor updates, so `cursor_pos()` avoids
+    /// per-frame `CGEventSource`/`CGEvent` allocations.
+    tap_active: AtomicBool,
+    /// One-shot gate re-armed by `acknowledge()` so rapid typing does not flood `CFRunLoopWakeUp`.
+    wake_armed: AtomicBool,
+    /// Current `CFRunLoopRef` of the input thread, stopped immediately in `shutdown()`.
+    run_loop: Mutex<Option<usize>>,
 }
 
 fn current_cursor() -> Option<(i32, i32)> {
@@ -313,6 +320,7 @@ extern "C" {
         seconds: f64,
         return_after_source_handled: bool,
     ) -> i32;
+    fn CFRunLoopStop(rl: CFRunLoopRef);
     fn CFRelease(cf: *const c_void);
     static kCFRunLoopCommonModes: *const c_void;
     static kCFRunLoopDefaultMode: *const c_void;
@@ -403,8 +411,9 @@ extern "C" fn event_tap_callback(
                 input.key_released(lift);
             }
         }
-        // kCGEventMouseMoved = 5, LeftMouseDragged = 6, RightMouseDragged = 7
-        5..=7 => {
+        // kCGEventMouseMoved = 5, LeftMouseDragged = 6, RightMouseDragged = 7,
+        // kCGEventOtherMouseDragged = 27
+        5..=7 | 27 => {
             input.moved_to(position());
         }
         // kCGEventLeftMouseDown = 1
@@ -420,7 +429,7 @@ extern "C" fn event_tap_callback(
         _ => {}
     }
     // The cats react at once, and not when they would have moved anyway.
-    if !matches!(event_type, 5..=7) {
+    if !matches!(event_type, 5..=7 | 27) && ctx.shared.wake_armed.swap(false, Ordering::AcqRel) {
         wake_main_loop();
     }
     event
@@ -435,7 +444,13 @@ const HARDWARE: u32 = 0;
 const SESSION: u32 = 1;
 
 /// Listens to events until `stop` says so. Returns false when macOS does not allow it.
-fn listen(shared: &Arc<HookShared>, place: u32, mask: u64, stop: impl Fn() -> bool) -> bool {
+fn listen(
+    shared: &Arc<HookShared>,
+    place: u32,
+    mask: u64,
+    poll_seconds: f64,
+    stop: impl Fn() -> bool,
+) -> bool {
     let mut ctx = Box::new(TapContext {
         shared: shared.clone(),
         keys: KeyTracker::new(),
@@ -452,11 +467,20 @@ fn listen(shared: &Arc<HookShared>, place: u32, mask: u64, stop: impl Fn() -> bo
     // and both objects are released once, after the last run of the loop that uses them.
     unsafe {
         (*ctx_ptr.cast::<TapContext>()).port = port;
+        let rl = CFRunLoopGetCurrent();
         let source = CFMachPortCreateRunLoopSource(std::ptr::null(), port, 0);
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
+        CFRunLoopAddSource(rl, source, kCFRunLoopCommonModes);
         CGEventTapEnable(port, true);
+        if let Ok(mut guard) = shared.run_loop.lock() {
+            *guard = Some(rl as usize);
+        }
+        shared.tap_active.store(true, Ordering::Release);
         while !stop() {
-            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.25, false);
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, poll_seconds, false);
+        }
+        shared.tap_active.store(false, Ordering::Release);
+        if let Ok(mut guard) = shared.run_loop.lock() {
+            *guard = None;
         }
         CFMachPortInvalidate(port);
         CFRelease(source);
@@ -472,6 +496,7 @@ fn watch_input(shared: Arc<HookShared>) {
         CGEventType::MouseMoved,
         CGEventType::LeftMouseDragged,
         CGEventType::RightMouseDragged,
+        CGEventType::OtherMouseDragged,
         CGEventType::ScrollWheel,
     ]);
     let keys = mask_of(&[
@@ -479,7 +504,7 @@ fn watch_input(shared: Arc<HookShared>) {
         CGEventType::KeyUp,
         CGEventType::FlagsChanged,
     ]);
-    let quit = || !shared.running.load(Ordering::Relaxed);
+    let quit = || !shared.running.load(Ordering::Acquire);
     // SAFETY: these calls have no preconditions.
     let is_allowed = || unsafe { CGPreflightListenEventAccess() };
     if !is_allowed() {
@@ -493,9 +518,11 @@ fn watch_input(shared: Arc<HookShared>) {
     while !quit() {
         let allowed = is_allowed();
         // Only the first place tells left and right modifier keys apart, but macOS may refuse it.
+        // Once allowed, `shutdown()` wakes the run loop via `CFRunLoopStop`, and a 2 s cap keeps
+        // shutdown bounded even if `CFRunLoopStop` races just before `CFRunLoopRunInMode`.
         if allowed
-            && (listen(&shared, HARDWARE, mouse | keys, quit)
-                || listen(&shared, SESSION, mouse | keys, quit))
+            && (listen(&shared, HARDWARE, mouse | keys, 2.0, quit)
+                || listen(&shared, SESSION, mouse | keys, 2.0, quit))
         {
             return;
         }
@@ -508,7 +535,7 @@ fn watch_input(shared: Arc<HookShared>) {
                 is_allowed()
             }
         };
-        if !listen(&shared, SESSION, mouse, || quit() || try_keys()) {
+        if !listen(&shared, SESSION, mouse, 0.25, || quit() || try_keys()) {
             thread::sleep(Duration::from_millis(500));
         }
     }
@@ -520,13 +547,18 @@ pub struct MacInputHook {
 }
 
 impl MacInputHook {
-    /// The window thread polls by itself here, so there is nothing to wake.
-    pub fn acknowledge(&self) {}
+    /// Re-arms the main-loop wakeup gate so the next discrete event wakes AppKit immediately.
+    pub fn acknowledge(&self) {
+        self.shared.wake_armed.store(true, Ordering::Release);
+    }
 
     pub fn start(taps: SyncSender<TapKind>) -> Self {
         let shared = Arc::new(HookShared {
             input: SharedInput::new(taps, current_cursor().unwrap_or_default()),
             running: AtomicBool::new(true),
+            tap_active: AtomicBool::new(false),
+            wake_armed: AtomicBool::new(true),
+            run_loop: Mutex::new(None),
         });
 
         let bg = shared.clone();
@@ -553,8 +585,12 @@ impl MacInputHook {
         unsafe { CGEventSourceFlagsState(0) & (1 << 18) != 0 }
     }
 
-    /// Asks the system, because events only come after the user allowed them.
+    /// Reads the tap-updated cursor atomically when the tap is active; only queries CoreGraphics
+    /// directly while the tap is not running.
     pub fn cursor_pos(&self) -> (i32, i32) {
+        if self.shared.tap_active.load(Ordering::Acquire) {
+            return self.shared.input.cursor();
+        }
         current_cursor().unwrap_or_else(|| self.shared.input.cursor())
     }
 
@@ -572,6 +608,13 @@ impl MacInputHook {
 
     pub fn shutdown(&self) {
         self.shared.running.store(false, Ordering::Release);
+        if let Ok(guard) = self.shared.run_loop.lock() {
+            if let Some(rl) = *guard {
+                // SAFETY: `rl` is a live `CFRunLoopRef` guarded by the mutex while `listen()`
+                // is inside its run-loop. `CFRunLoopStop` is thread-safe.
+                unsafe { CFRunLoopStop(rl as CFRunLoopRef) };
+            }
+        }
         if let Ok(mut guard) = self.join_handle.lock() {
             if let Some(h) = guard.take() {
                 let _ = h.join();
