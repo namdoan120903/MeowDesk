@@ -189,6 +189,10 @@ mod native {
                 gtk_win.add(&area);
             }
             area.show();
+            // The box around the area draws on the window itself. GTK takes the input shape of
+            // the window away when it realizes the box, so do that before there is a shape, and
+            // not when the window is shown. Click-through would be lost otherwise.
+            area.realize();
             Self {
                 area,
                 frame,
@@ -234,7 +238,7 @@ mod native {
                 // cat would look black too, so all of it goes away until it is back.
                 gtk_win.shape_combine_region(Some(&covered(pixmap, scale, 128)));
             } else if see_through && changed {
-                gtk_win.shape_combine_region(None);
+                gtk_win.shape_combine_region(Some(&nearly_everything(pixmap, scale)));
             }
 
             let is_old = |at: Instant| at.elapsed() >= SHAPE_EVERY;
@@ -280,6 +284,22 @@ mod native {
             let now = unsafe { gdk_x11_sys::gdk_x11_get_server_time(w.as_ptr().cast()) };
             gtk_win.present_with_time(now);
         }
+    }
+
+    /// The whole window without its first pixel, which is empty in the pictures. When the shape
+    /// of a window without a frame is taken away, Muffin and Mutter keep the mask they made from
+    /// it (`update_shape_region` in `meta-window-actor-x11.c`), and would go on cutting the cat
+    /// to an old picture. Only another shape replaces the mask, and GDK takes the shape away
+    /// when it covers everything (`apply_clip_as_shape` in `gdkwindow.c`).
+    fn nearly_everything(pixmap: &Pixmap, scale: i32) -> cairo::Region {
+        let (w, h) = (
+            pixmap.width() as i32 / scale,
+            pixmap.height() as i32 / scale,
+        );
+        cairo::Region::create_rectangles(&[
+            cairo::RectangleInt::new(1, 0, w - 1, 1),
+            cairo::RectangleInt::new(0, 1, w, h - 1),
+        ])
     }
 
     /// Where the picture is at least this opaque, in logical pixels.

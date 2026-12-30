@@ -1,5 +1,3 @@
-use std::f32::consts::PI;
-
 use super::Rng;
 use crate::art::{ART_H, ART_W};
 
@@ -9,7 +7,14 @@ const MOUTH: (f32, f32) = (114., 76.);
 const FLOOR: (f32, f32) = (206., 112.);
 const SIZE: f32 = 0.88;
 
-const FALL_MS: f32 = 550.;
+/// Where a dropped fish appears.
+const SKY: (f32, f32) = (208., 18.);
+/// From the sky to the first touch of the floor.
+const FALL_MS: f32 = 480.;
+const APPEAR_MS: f32 = 140.;
+/// The speed that is left after each touch of the floor.
+const BOUNCE: f32 = 0.36;
+const BOUNCES: i32 = 2;
 const CHOMP_MS: f32 = 280.;
 const HAPPY_MS: u64 = 1_600;
 /// A fish that nobody picks up disappears after this.
@@ -75,13 +80,38 @@ fn progress(now: u64, start: u64, length: f32) -> f32 {
     (now.saturating_sub(start) as f32 / length).clamp(0., 1.)
 }
 
+/// How high the fish is after `time`, from 1 in the sky to 0 on the floor. It falls faster and
+/// faster, and each bounce is lower and shorter. `None` once it lies still.
+fn height(time: f32) -> Option<f32> {
+    if time < FALL_MS {
+        return Some(1. - (time / FALL_MS).powi(2));
+    }
+    let mut left = time - FALL_MS;
+    for bounce in 1..=BOUNCES {
+        let speed = BOUNCE.powi(bounce);
+        let length = 2. * FALL_MS * speed;
+        if left < length {
+            let u = left / length;
+            return Some(4. * u * (1. - u) * speed * speed);
+        }
+        left -= length;
+    }
+    None
+}
+
 impl Fish {
     pub fn schedule_surprise(&mut self, now: u64, rng: &mut Rng) {
         self.next_surprise = now + rng.between(SURPRISE_MS);
     }
 
+    /// Drops a fish. One that lies there already hops instead, and one in the air falls on.
     pub fn drop_now(&mut self, now: u64) {
-        self.state = State::Falling { start: now };
+        let start = match self.state {
+            State::None => now,
+            State::OnGround { .. } => now.saturating_sub(FALL_MS as u64),
+            State::Falling { .. } | State::Held { .. } | State::Chomping { .. } => return,
+        };
+        self.state = State::Falling { start };
     }
 
     /// Now and then drops a fish while the user is working.
@@ -170,23 +200,18 @@ impl Fish {
         let look = match self.state {
             State::None => None,
             State::Falling { start } => {
-                let u = progress(now, start, FALL_MS);
-                if u >= 1. {
+                let time = now.saturating_sub(start) as f32;
+                let height = height(time).unwrap_or_else(|| {
                     self.state = State::OnGround { since: now };
-                }
-                // Falls faster and faster, then bounces a little.
-                let fallen = if u < 0.8 {
-                    let s = u / 0.8;
-                    s * s
-                } else {
-                    let bounce = (u - 0.8) / 0.2;
-                    1. - (bounce * PI).sin() * 0.09
-                };
+                    0.
+                });
+                let u = progress(now, start, FALL_MS);
+                let appeared = progress(now, start, APPEAR_MS);
                 Some(Look {
-                    x: 208. - u * 2.,
-                    y: 18. + fallen * 94.,
+                    x: SKY.0 + (FLOOR.0 - SKY.0) * u,
+                    y: FLOOR.1 - height * (FLOOR.1 - SKY.1),
                     angle: -18. * (1. - u),
-                    scale: SIZE,
+                    scale: SIZE * (0.4 + 0.6 * appeared * (2. - appeared)),
                 })
             }
             State::OnGround { since } => {
@@ -222,5 +247,45 @@ impl Fish {
         let Look { x, y, .. } = look.unwrap_or(Look::REST);
         self.drawn = (x, y);
         look
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_fish_lands_without_jumps() {
+        let mut fish = Fish::default();
+        fish.drop_now(1_000);
+        let mut last = fish.step(1_000).unwrap();
+        assert_eq!((last.x, last.y), SKY);
+        let mut now = 1_000;
+        while fish.is_moving() {
+            now += 10;
+            // Clicking again and again changes nothing while it falls.
+            fish.drop_now(now);
+            let look = fish.step(now).unwrap();
+            assert!((look.y - last.y).abs() < 4.5, "{last:?} to {look:?}");
+            last = look;
+        }
+        assert!(now < 2_200);
+        assert_eq!((last.x, last.y), FLOOR);
+    }
+
+    #[test]
+    fn a_fish_on_the_floor_hops_when_dropped_again() {
+        let mut fish = Fish::default();
+        fish.drop_now(0);
+        fish.step(5_000);
+        fish.drop_now(5_000);
+        let hop: Vec<_> = (5_000..6_000)
+            .step_by(10)
+            .map(|now| FLOOR.1 - fish.step(now).unwrap().y)
+            .collect();
+        let highest = hop.iter().copied().fold(0., f32::max);
+        assert!(hop[0].abs() < 0.1);
+        assert!((5. ..20.).contains(&highest), "{highest}");
+        assert!(!fish.is_moving());
     }
 }

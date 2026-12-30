@@ -8,19 +8,23 @@ mod cats;
 mod format;
 mod gear;
 mod nudge;
+mod pages;
+mod scenes;
 mod settings;
 mod share;
 mod sound;
 mod stats;
 mod theme;
+mod week;
 
 use resvg::tiny_skia::{Color, Pixmap};
 
 use self::{
     canvas::{bold, Area, Canvas, Portrait},
+    pages::Pages,
     settings::Switch,
     theme::{
-        Icon, Rgb, BASE, BORDER, CHIP_ACTIVE, LILAC, MUTED, PINK, PINK_INK, RULE, TILE,
+        Icon, Rgb, BASE, BORDER, CHIP_ACTIVE, LILAC, MUTED, PINK, PINK_INK, RULE, SWITCH_OFF, TILE,
         TILE_ACTIVE, TILE_HOVER, TRACK, WHITE,
     },
 };
@@ -54,6 +58,8 @@ pub enum PanelAction {
     /// Drop a fish for one cat, or for all of them.
     FeedCat(Option<String>),
     UpdateSettings(UserSettings),
+    /// The user clicked the sound that is already chosen, to hear it again.
+    HearSounds,
     AlignCats,
     ShareWeek,
 }
@@ -73,17 +79,24 @@ enum HitTarget {
     HideCats,
     Tab(Tab),
     StatsCat(Option<String>),
+    /// The next cat of the Stats card, or the one before.
+    TurnPage(bool),
     FeedCat,
-    /// Shows the exact progress while the pointer is over it. A click does nothing.
+    /// Shows the numbers of the progress while the pointer is over it. A click does nothing.
     Level,
     EnableAppTracking,
-    ToggleWeek,
+    /// The last seven days instead of today, or the other way round.
+    ShowWeek(bool),
+    /// Whether the bars of the week are about the cats instead of the user.
+    WeekOfCat(bool),
+    /// Shows the numbers of this day while the pointer is on it.
+    WeekDay(usize),
     ShareWeek,
     CatCard(String),
     AlignCats,
     Scale(f32),
     GearCat(String),
-    GearSlot(GearSlot),
+    GearSlot(Option<GearSlot>),
     GearRandom,
     GearUndo,
     GearItem(GearSlot, Option<String>),
@@ -100,16 +113,27 @@ pub struct UiPanel {
     hover: Option<HitTarget>,
     dirty: bool,
     tab: Tab,
+    /// How far the list is scrolled now, and where it glides to.
     scroll: f32,
+    scroll_to: f32,
     max_scroll: f32,
+    /// Where the pointer is while it is over the panel.
+    pointer: Option<(f32, f32)>,
     /// The cat whose numbers are shown, or `None` for all cats.
     stats_cat: Option<String>,
+    pages: Pages,
+    /// The pointer left during a drag, so letting the button go is not a click.
+    ignore_release: bool,
     show_week: bool,
+    week_of_cat: bool,
     /// The six days before today, oldest first. `None` while they cannot be read.
     past_days: Option<Vec<DailyStats>>,
     share_failed: bool,
-    gear_slot: GearSlot,
+    /// The kind of gear on the cards, or `None` for the themes of the desk.
+    gear_slot: Option<GearSlot>,
     editing_cat: Option<String>,
+    /// The last click wanted one cat too many.
+    desk_is_full: bool,
     /// The outfit from before the first random one, and the cat that wore it.
     undo_outfit: Option<(String, CatOutfit)>,
 }
@@ -123,13 +147,19 @@ impl UiPanel {
             dirty: true,
             tab: Tab::Stats,
             scroll: 0.,
+            scroll_to: 0.,
             max_scroll: 0.,
+            pointer: None,
             stats_cat: None,
+            pages: Pages::default(),
+            ignore_release: false,
             show_week: false,
+            week_of_cat: false,
             past_days: None,
             share_failed: false,
-            gear_slot: GearSlot::Hat,
+            gear_slot: Some(GearSlot::Hat),
             editing_cat: None,
+            desk_is_full: false,
             undo_outfit: None,
         }
     }
@@ -163,29 +193,70 @@ impl UiPanel {
     // whether the panel must be drawn again.
 
     pub fn on_pointer_move(&mut self, x: f32, y: f32) -> bool {
+        self.pointer = Some((x, y));
+        if self.pages.follow(x) {
+            // `glide` asks for the next picture. A mouse can move much more often than that.
+            self.hover = None;
+            return false;
+        }
         let target = self.target_at(x, y);
         self.set_hover(target)
     }
 
     pub fn on_pointer_leave(&mut self) -> bool {
-        self.set_hover(None)
+        self.pointer = None;
+        // The button may be let go where this window does not hear it.
+        let turned = self.end_drag();
+        self.ignore_release |= turned;
+        self.set_hover(None) || turned
     }
 
-    pub fn on_scroll(&mut self, distance: f32) -> bool {
-        let next = (self.scroll - distance).clamp(0., self.max_scroll);
-        let moved = (next - self.scroll).abs() > 0.5;
-        if moved {
-            self.scroll = next;
-            self.dirty = true;
+    /// The left button went down.
+    pub fn on_press(&mut self, x: f32, y: f32) {
+        self.ignore_release = false;
+        if self.tab == Tab::Stats && stats::PAGES.contains(x, y) {
+            self.pages.press(x);
         }
-        moved
+    }
+
+    /// Returns whether the user was dragging the cats of the Stats card.
+    fn end_drag(&mut self) -> bool {
+        let Some(cat) = self.pages.release(&self.stats_cat) else {
+            return false;
+        };
+        self.stats_cat = cat;
+        self.dirty = true;
+        true
+    }
+
+    /// Chooses where the list goes. `glide` moves it there.
+    pub fn on_scroll(&mut self, distance: f32) {
+        // Touchpads send many steps smaller than a pixel, and all of them count.
+        self.scroll_to = (self.scroll_to - distance).clamp(0., self.max_scroll);
+    }
+
+    /// Moves the list and the cats closer to where they go. Returns whether they moved, and then
+    /// the panel must be drawn again.
+    pub fn glide(&mut self, dt: f32) -> bool {
+        // After a pause the first step would be a jump.
+        let dt = if dt.is_finite() { dt.min(0.034) } else { dt };
+        let scroll = glide_to(self.scroll, self.scroll_to, dt, 0.5);
+        let scrolls = scroll != self.scroll;
+        self.scroll = scroll;
+        let turns = self.tab == Tab::Stats && self.pages.glide(&self.stats_cat, dt);
+        self.dirty |= scrolls || turns;
+        scrolls || turns
     }
 
     pub fn on_click(&mut self, x: f32, y: f32, snap: &EngineSnapshot) -> PanelAction {
+        if self.end_drag() || std::mem::take(&mut self.ignore_release) {
+            return PanelAction::None;
+        }
         let Some(target) = self.target_at(x, y) else {
             return PanelAction::None;
         };
         self.dirty = true;
+        self.desk_is_full = false;
         let update = |change: &dyn Fn(&mut UserSettings)| {
             let mut settings = snap.settings.clone();
             change(&mut settings);
@@ -197,15 +268,22 @@ impl UiPanel {
             HitTarget::Tab(tab) => {
                 if self.tab != tab {
                     self.tab = tab;
-                    self.scroll = 0.;
+                    (self.scroll, self.scroll_to) = (0., 0.);
                 }
             }
 
             HitTarget::StatsCat(cat) => self.stats_cat = cat,
+            HitTarget::TurnPage(next) => {
+                if let Some(cat) = self.pages.beside(&self.stats_cat, next) {
+                    self.stats_cat = cat;
+                }
+            }
             HitTarget::FeedCat => return PanelAction::FeedCat(self.stats_cat.clone()),
             HitTarget::Level => {}
-            HitTarget::ToggleWeek => {
-                self.show_week = !self.show_week;
+            HitTarget::WeekOfCat(cat) => self.week_of_cat = cat,
+            HitTarget::WeekDay(_) => {}
+            HitTarget::ShowWeek(week) => {
+                self.show_week = week;
                 self.share_failed = false;
             }
             HitTarget::ShareWeek => return PanelAction::ShareWeek,
@@ -221,7 +299,7 @@ impl UiPanel {
             HitTarget::GearSlot(slot) => {
                 if self.gear_slot != slot {
                     self.gear_slot = slot;
-                    self.scroll = 0.;
+                    (self.scroll, self.scroll_to) = (0., 0.);
                 }
             }
             HitTarget::GearRandom => return self.wear_random(snap),
@@ -233,7 +311,13 @@ impl UiPanel {
                 return update(&|s| s.set_sounds(!s.hears_cats(), s.heard_typing()));
             }
             HitTarget::TypingSound(sound) => {
+                if sound != TypingSound::Off && sound == snap.settings.heard_typing() {
+                    return PanelAction::HearSounds;
+                }
                 return update(&|s| s.set_sounds(s.hears_cats(), sound));
+            }
+            HitTarget::Volume(volume) if volume == snap.settings.volume => {
+                return PanelAction::HearSounds;
             }
             HitTarget::Volume(volume) => return update(&|s| s.volume = volume),
 
@@ -260,6 +344,17 @@ impl UiPanel {
     // Drawing
 
     pub fn render(&mut self, snap: &EngineSnapshot) {
+        self.draw(snap);
+        // Something else can be under a resting pointer now, such as after scrolling.
+        if let Some((x, y)) = self.pointer.filter(|_| !self.pages.is_dragged()) {
+            let target = self.target_at(x, y);
+            if self.set_hover(target) {
+                self.draw(snap);
+            }
+        }
+    }
+
+    fn draw(&mut self, snap: &EngineSnapshot) {
         self.dirty = false;
         self.hits.clear();
         self.max_scroll = 0.;
@@ -287,9 +382,7 @@ impl UiPanel {
         let hide = Area::new(246., 10., 66., 26.);
         self.button(hide, 13., [CHIP_ACTIVE, RULE], HitTarget::HideCats);
         self.canvas.outline(hide.inset(0.5), 13., 1., PINK);
-        self.canvas.icon(Icon::Hide, PINK, (254., 16.), 14.);
-        let label = Area { x: 272., ..hide };
-        self.canvas.text_left("Hide", label, bold(12.5, PINK));
+        self.icon_label(Icon::Hide, "Hide", PINK, hide);
 
         let close = Area::new(320., 8., 30., 30.);
         if self.hit(close, HitTarget::Close) {
@@ -299,7 +392,6 @@ impl UiPanel {
     }
 
     fn render_tabs(&mut self) {
-        const ICON_SPACE: f32 = 17.;
         self.canvas
             .round_rect(Area::new(12., 46., 338., 40.), 20., TRACK);
         let mut x = 16.;
@@ -318,15 +410,7 @@ impl UiPanel {
                 self.canvas.round_rect(area, 16., color);
             }
             let ink = if selected { PINK_INK } else { MUTED };
-            let style = bold(12.5, ink);
-            let content = ICON_SPACE + self.canvas.measure(label, style);
-            let left = x + (w - content) * 0.5;
-            self.canvas.icon(icon, ink, (left, 59.), 14.);
-            let text = Area {
-                x: left + ICON_SPACE,
-                ..area
-            };
-            self.canvas.text_left(label, text, style);
+            self.icon_label(icon, label, ink, area);
             x += w + 2.;
         }
     }
@@ -350,24 +434,20 @@ impl UiPanel {
         self.canvas.round_rect(area, radius, color);
     }
 
-    /// Buttons of equal width, one of which is selected.
-    fn chips(&mut self, row: Area, radius: f32, size: f32, chips: Vec<(String, bool, HitTarget)>) {
-        let w = (row.w - (chips.len() - 1) as f32 * 4.) / chips.len() as f32;
-        for (i, (label, selected, target)) in chips.into_iter().enumerate() {
-            let area = Area {
-                x: row.x + i as f32 * (w + 4.),
-                w,
-                ..row
-            };
-            let colors = if selected {
-                [CHIP_ACTIVE; 2]
-            } else {
-                [TILE, RULE]
-            };
-            self.button(area, radius, colors, target);
-            let ink = if selected { PINK } else { MUTED };
-            self.canvas.label(&label, area, bold(size, ink));
-        }
+    /// An icon with its label, both in the middle of an area.
+    fn icon_label(&mut self, icon: Icon, label: &str, ink: Rgb, area: Area) {
+        const ICON: f32 = 14.;
+        const ICON_SPACE: f32 = 17.;
+        let style = bold(12.5, ink);
+        let content = ICON_SPACE + self.canvas.measure(label, style);
+        let x = area.x + (area.w - content) * 0.5;
+        let y = area.y + (area.h - ICON) * 0.5;
+        self.canvas.icon(icon, ink, (x, y), ICON);
+        let text = Area {
+            x: x + ICON_SPACE,
+            ..area
+        };
+        self.canvas.text_left(label, text, style);
     }
 
     /// One dark track with a few choices in it, one of which is selected.
@@ -399,6 +479,7 @@ impl UiPanel {
         let content = rows * (card_h + CARD_GAP) - CARD_GAP;
         self.max_scroll = (content - (bottom - top)).max(0.);
         self.scroll = self.scroll.clamp(0., self.max_scroll);
+        self.scroll_to = self.scroll_to.clamp(0., self.max_scroll);
         (0..count)
             .map(|i| {
                 let column = (i % COLUMNS) as f32;
@@ -411,6 +492,18 @@ impl UiPanel {
                 )
             })
             .collect()
+    }
+
+    /// Shows beside a list which part of it is visible, when that is not all of it.
+    fn scroll_mark(&mut self, top: f32, bottom: f32) {
+        if self.max_scroll <= 0. {
+            return;
+        }
+        let track = bottom - top;
+        let h = track * track / (track + self.max_scroll);
+        let y = top + (track - h) * self.scroll / self.max_scroll;
+        self.canvas
+            .round_rect(Area::new(352., y, 3.5, h), 1.75, SWITCH_OFF);
     }
 
     /// The background of a card that shows a cat.
@@ -434,7 +527,24 @@ impl UiPanel {
 
     fn draw_cat(&mut self, snap: &EngineSnapshot, cat: &str, outfit: &CatOutfit, area: Area) {
         let desk = snap.settings.desk_skin;
-        self.canvas.cat(Portrait { cat, outfit, desk }, area);
+        let portrait = Portrait {
+            cat,
+            outfit,
+            desk,
+            on_mouse: false,
+        };
+        self.canvas.cat(portrait, area);
+    }
+}
+
+/// One step of a movement that gets slower near its end. It arrives when less than `close` is left.
+fn glide_to(from: f32, to: f32, dt: f32, close: f32) -> f32 {
+    const TIME: f32 = 0.055;
+    let left = (to - from) * (-dt / TIME).exp();
+    if left.abs() < close {
+        to
+    } else {
+        to - left
     }
 }
 

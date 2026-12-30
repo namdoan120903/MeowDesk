@@ -25,14 +25,11 @@ pub const WHITE: Rgb = [0xff, 0xf8, 0xff];
 pub const LAVENDER: Rgb = [0xe5, 0xda, 0xfc];
 pub const SWITCH_OFF: Rgb = [0x57, 0x50, 0x63];
 pub const SWITCH_KNOB_ON: Rgb = [0x38, 0x26, 0x37];
-pub const SKY: [Rgb; 2] = [[0x43, 0x37, 0x5e], [0x53, 0x43, 0x73]];
 pub const BARS: [Rgb; 4] = [PINK, LILAC, MINT, PEACH];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
     Paw,
-    /// The stars behind the cat. They keep their own colors.
-    Sky,
     Stats,
     Cats,
     Hat,
@@ -46,6 +43,8 @@ pub enum Icon {
     Fish,
     Dice,
     Undo,
+    Left,
+    Right,
     Drop,
     Clock,
     Close,
@@ -55,7 +54,6 @@ pub enum Icon {
 impl Icon {
     pub fn svg(self, [r, g, b]: Rgb) -> String {
         let body = match self {
-            Self::Sky => return SKY_SVG.to_string(),
             Self::Paw => return PAW_SVG.replace("COLOR", &format!("#{r:02x}{g:02x}{b:02x}")),
             Self::Stats => r#"<path d="M5 19v-6m7 6V5m7 14V9" stroke-width="3"/>"#,
             Self::Cats => {
@@ -90,6 +88,8 @@ impl Icon {
                 r#"<rect x="4" y="4" width="16" height="16" rx="3"/><circle cx="9" cy="9" r="0.9"/><circle cx="15" cy="9" r="0.9"/><circle cx="12" cy="12" r="0.9"/><circle cx="9" cy="15" r="0.9"/><circle cx="15" cy="15" r="0.9"/>"#
             }
             Self::Undo => r#"<path d="M9 14L4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>"#,
+            Self::Left => r#"<path d="m14.5 6-6 6 6 6" stroke-width="3"/>"#,
+            Self::Right => r#"<path d="m9.5 6 6 6-6 6" stroke-width="3"/>"#,
             Self::Drop => {
                 r#"<path d="M12 3.5C12 3.5 6 10.2 6 14.2C6 17.6 8.7 20.3 12 20.3C15.3 20.3 18 17.6 18 14.2C18 10.2 12 3.5 12 3.5Z"/>"#
             }
@@ -104,4 +104,3 @@ impl Icon {
 }
 
 const PAW_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="COLOR"><g transform="rotate(-14 12 12)"><ellipse cx="5" cy="10" rx="2" ry="2.7"/><ellipse cx="10" cy="6" rx="2" ry="3"/><ellipse cx="16" cy="6" rx="2" ry="3"/><ellipse cx="20" cy="11" rx="2" ry="2.7"/><path d="M6 18Q12 5 19 18Q20 23 13 21Q5 23 6 18Z"/></g></svg>"#;
-const SKY_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 330 100"><path fill="#ffdfa9" d="M155 13a12 12 0 1 0 14 16q-16 1-14-16Z"/><path fill="#ffedcd" d="m187 39 2 6 6 2-6 2-2 6-2-6-6-2 6-2ZM302 12l2 5 5 2-5 2-2 5-2-5-5-2 5-2ZM145 68l1 4 4 1-4 1-1 4-1-4-4-1 4-1Z"/><g fill="#c5b5ff"><circle cx="205" cy="17" r="2"/><circle cx="317" cy="47" r="1.5"/><circle cx="173" cy="78" r="2"/></g></svg>"##;

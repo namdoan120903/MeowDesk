@@ -21,9 +21,9 @@
 ## ✨ Why MeowDesk?
 
 - **Reacts to everything you do** — taps the paw that matches the side of the keyboard you use, slides its tiny mouse with your cursor, purrs with hearts when you pet its head, and naps with `zZ` when you go AFK.
-- **Up to 4 cats at once** — mix & match 9 cats, 34 accessories, and 4 desk themes.
+- **Up to 4 cats at once** — mix & match 9 cats, 38 accessories, and 4 desk themes.
 - **Stays out of your way** — steps aside for full-screen games and videos, and turns see-through when you point at a cat and hold **Ctrl**.
-- **Treats and stats** — feed them fish, see your keys, clicks, pets, and naps for the day or the last 7 days, together or for each cat, and save a picture of your week to share.
+- **Treats and stats** — feed them fish, see your keys, clicks, pets, and naps for the day or the last 7 days, together or for each cat in its own little place, and save a picture of your week to share.
 - **Gentle sounds** — each cat has its own real meow when you pet or feed it. Five real mechanical keyboard sounds, from a deep thock to a sharp click, are there for typing, off until you choose one.
 - **Light** — a ~3 MB app using about 5 MB of its own memory (~15 MB in total with system libraries) and close to 0% CPU when idle. Measured on Windows.
 

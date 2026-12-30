@@ -19,6 +19,15 @@ pub fn duration(secs: u32) -> String {
     }
 }
 
+/// 2440 -> "40m", without the seconds that nobody needs for a whole day.
+pub fn rough_duration(secs: u32) -> String {
+    match secs {
+        0 => "0".to_string(),
+        1..60 => "<1m".to_string(),
+        _ => duration(secs / 60 * 60),
+    }
+}
+
 /// 12345 -> "12.3k"
 pub fn compact(n: u64) -> String {
     if n >= 1_000_000 {
@@ -30,17 +39,6 @@ pub fn compact(n: u64) -> String {
     }
 }
 
-/// Shortens a text that has more than `max_chars` characters.
-pub fn truncate(s: &str, max_chars: usize) -> String {
-    let mut chars = s.chars();
-    let collected: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{collected}…")
-    } else {
-        collected
-    }
-}
-
 /// Short weekday name of a `YYYY-MM-DD` date.
 pub fn weekday(date: &str) -> String {
     date.parse::<chrono::NaiveDate>()
@@ -48,17 +46,11 @@ pub fn weekday(date: &str) -> String {
         .unwrap_or_default()
 }
 
-/// 12345 -> "12,345"
-pub fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+/// "2026-12-29" -> "Dec 29"
+pub fn short_date(date: &str) -> String {
+    date.parse::<chrono::NaiveDate>()
+        .map(|d| d.format("%b %-d").to_string())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -70,11 +62,13 @@ mod tests {
         assert_eq!(duration(59), "59s");
         assert_eq!(duration(125), "2m 5s");
         assert_eq!(duration(3725), "1h 02m");
+        assert_eq!(rough_duration(0), "0");
+        assert_eq!(rough_duration(59), "<1m");
+        assert_eq!(rough_duration(2440), "40m");
+        assert_eq!(rough_duration(3725), "1h 02m");
         assert_eq!(compact(9_999), "9999");
         assert_eq!(compact(12_345), "12.3k");
-        assert_eq!(grouped(605), "605");
-        assert_eq!(grouped(1_234_567), "1,234,567");
-        assert_eq!(truncate("Visual Studio", 6), "Visual…");
         assert_eq!(weekday("2026-12-29"), "Tue");
+        assert_eq!(short_date("2026-12-05"), "Dec 5");
     }
 }

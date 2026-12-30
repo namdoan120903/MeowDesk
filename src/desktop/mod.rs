@@ -104,12 +104,6 @@ impl Pet {
             self.state.drawn = None;
         }
     }
-
-    /// Position inside the cat, from 0 to 1.
-    fn relative(&self, position: tao::dpi::PhysicalPosition<f64>) -> (f32, f32) {
-        let p = position.to_logical::<f32>(self.window.scale_factor());
-        (p.x / self.size.0 as f32, p.y / self.size.1 as f32)
-    }
 }
 
 impl PetWindow for Pet {
@@ -336,8 +330,32 @@ fn refresh_rate(target: &Target) -> f32 {
 struct Drag {
     cat: usize,
     grab: (i32, i32),
+    grip: Grip,
+}
+
+/// How long the user has been holding a cat or a fish.
+#[derive(Clone, Copy)]
+struct Grip {
     since: Instant,
+    /// The window heard that the button went up.
     released: bool,
+}
+
+impl Grip {
+    fn new() -> Self {
+        Self {
+            since: Instant::now(),
+            released: false,
+        }
+    }
+
+    /// Whether it is over. Ask this before reading where the cursor is, because then that is
+    /// where the mouse let go. The release can also happen where this app does not see it.
+    fn is_over(self, input: &platform::PlatformInputHook) -> bool {
+        // The input thread needs a moment to see the button as well.
+        let is_new = !self.released && self.since.elapsed() < Duration::from_millis(100);
+        !is_new && !input.left_button_held()
+    }
 }
 
 struct App {
@@ -348,9 +366,8 @@ struct App {
     tray: Option<Tray>,
     proxy: EventLoopProxy<TrayEvent>,
     drag: Option<Drag>,
-    fish: Option<usize>,
-    /// The cursor inside the cat that saw it last, from 0 to 1.
-    pet_cursor: (f32, f32),
+    /// The cat whose fish the user holds.
+    fish: Option<(usize, Grip)>,
     reopen_after_ms: u64,
     animations: bool,
     displays: Displays,
@@ -392,7 +409,6 @@ pub fn run() -> io::Result<()> {
         proxy: event_loop.create_proxy(),
         drag: None,
         fish: None,
-        pet_cursor: (0., 0.),
         reopen_after_ms: 0,
         animations: platform::animations_enabled(),
         displays: displays(&event_loop),
@@ -485,6 +501,7 @@ impl App {
         }
         self.session.poll_input(&self.pets);
         self.follow_drag();
+        self.follow_fish();
         #[cfg(target_os = "linux")]
         self.watch_panel();
         self.tick(target);
@@ -504,26 +521,16 @@ impl App {
     fn held(&self) -> Held {
         Held {
             cat: self.drag.as_ref().map(|d| d.cat),
-            fish: self.fish,
+            fish: self.fish.map(|(cat, _)| cat),
         }
     }
 
     /// Moves the cat that the user holds.
     fn follow_drag(&mut self) {
-        let Some(Drag {
-            cat,
-            grab,
-            since,
-            released,
-        }) = self.drag
-        else {
+        let Some(Drag { cat, grab, grip }) = self.drag else {
             return;
         };
-        // The input thread needs a moment to see the button as well.
-        let is_new = !released && since.elapsed() < Duration::from_millis(100);
-        // The release can also happen where this app does not see it. Reading this before the
-        // position makes the cat end up where the mouse let go of it.
-        let is_over = !is_new && !self.session.input.left_button_held();
+        let is_over = grip.is_over(&self.session.input);
         let (x, y) = self.session.input.cursor_pos();
         let pos = (x - grab.0, y - grab.1);
         let pet = &mut self.pets[cat];
@@ -536,9 +543,26 @@ impl App {
         }
     }
 
+    /// Moves the fish that the user holds. The window is no help here: on Linux it reports the
+    /// top left corner for every place outside of it, and the fish would jump there.
+    fn follow_fish(&mut self) {
+        let Some((cat, grip)) = self.fish else {
+            return;
+        };
+        let is_over = grip.is_over(&self.session.input);
+        let (x, y) = self.session.input.cursor_pos();
+        let pet = &mut self.pets[cat];
+        let at = pet.rect().relative(x, y);
+        if self.session.move_fish(pet, at) {
+            self.fish = None;
+        } else if is_over {
+            self.let_go();
+        }
+    }
+
     /// Ends the drag of a cat or a fish.
     fn let_go(&mut self) {
-        if let Some(cat) = self.fish.take() {
+        if let Some((cat, _)) = self.fish.take() {
             self.session.release_fish(&mut self.pets[cat]);
         }
         self.drag = None;
@@ -663,6 +687,11 @@ impl App {
                 }
             }
             WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => panel.ui.on_press(panel.cursor.0, panel.cursor.1),
+            WindowEvent::MouseInput {
                 state: ElementState::Released,
                 button: MouseButton::Left,
                 ..
@@ -678,12 +707,12 @@ impl App {
             WindowEvent::MouseWheel { delta, .. } => {
                 let distance = match delta {
                     MouseScrollDelta::LineDelta(_, lines) => lines * SCROLL_STEP,
-                    MouseScrollDelta::PixelDelta(pixels) => pixels.y as f32,
+                    MouseScrollDelta::PixelDelta(pixels) => {
+                        pixels.to_logical::<f32>(panel.window.scale_factor()).y
+                    }
                     _ => 0.,
                 };
-                if panel.ui.on_scroll(distance) {
-                    panel.repaint(engine);
-                }
+                panel.ui.on_scroll(distance);
             }
             WindowEvent::KeyboardInput { event, .. }
                 if event.state == ElementState::Pressed
@@ -700,40 +729,32 @@ impl App {
         let pet = &mut self.pets[cat];
         match event {
             WindowEvent::CloseRequested => return false,
-            WindowEvent::CursorMoved { position, .. } => {
-                self.pet_cursor = pet.relative(position);
-                if self.fish == Some(cat) && self.session.move_fish(pet, self.pet_cursor) {
-                    self.fish = None;
-                }
-            }
             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                 (MouseButton::Left, ElementState::Pressed) => {
                     // The window hears no movement while clicks pass through it.
                     let at = self.session.input.cursor_pos();
                     let (x, y) = pet.rect().relative(at.0, at.1);
-                    self.pet_cursor = (x, y);
                     if pet.state.motion.try_grab_fish(x, y) {
-                        self.fish = Some(cat);
+                        self.fish = Some((cat, Grip::new()));
                     } else {
                         let (x, y) = self.session.input.cursor_pos();
                         let grab = (x - pet.pos.0, y - pet.pos.1);
                         self.drag = Some(Drag {
                             cat,
                             grab,
-                            since: Instant::now(),
-                            released: false,
+                            grip: Grip::new(),
                         });
                         // The next frame shows it at once.
                         self.due = None;
                     }
                 }
                 (MouseButton::Left, ElementState::Released) => {
-                    if let Some(drag) = &mut self.drag {
-                        // The next frame brings the cat to where the mouse is, and ends this.
-                        drag.released = true;
+                    let drag = self.drag.as_mut().map(|drag| &mut drag.grip);
+                    if let Some(grip) = drag.or(self.fish.as_mut().map(|(_, grip)| grip)) {
+                        // The next frame brings the cat or the fish to where the mouse is, and
+                        // ends this.
+                        grip.released = true;
                         self.due = None;
-                    } else {
-                        self.let_go();
                     }
                 }
                 // With click-through on, the session hears the right-clicks. A cat still gets them
@@ -856,8 +877,16 @@ impl App {
         } else {
             f32::INFINITY
         };
+        let scrolling = self
+            .panel
+            .as_mut()
+            .is_some_and(|p| p.visible && p.ui.glide(dt));
+        if let Some(panel) = self.panel.as_mut().filter(|_| scrolling) {
+            panel.repaint(&self.session.engine);
+        }
         let held = self.held();
         let due = match self.session.step(&mut self.pets, dt, held) {
+            _ if scrolling => self.clock.next(now, true),
             // Dragging follows the cursor at the full refresh rate.
             Activity::Animating => self.clock.next(now, held.any()),
             Activity::Ambient => {

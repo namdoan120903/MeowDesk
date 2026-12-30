@@ -334,7 +334,7 @@ impl Motion {
             && !mouth
             && !yawn
             && !doing.asleep;
-        let (mouse_x, mouse_y) = (f32::from(controls.offset.0), f32::from(controls.offset.1));
+        let (mouse_x, mouse_y) = controls.offset;
         let (travel, travel_y) = if controls.on_mouse {
             (43. + mouse_x, 5. + mouse_y)
         } else {
@@ -415,6 +415,7 @@ impl Motion {
             gp_paw_r,
             ..Pose::default()
         };
+        let hurry = controls.hurry();
         for paw in 0..2 {
             let bit = 1 << paw;
             let (y, rot, squish) = if doing.dragged {
@@ -433,8 +434,12 @@ impl Motion {
                 }
             } else if paw == 1 && click {
                 (3.5, 0., -0.08)
+            } else if taps & bit != 0 && controls.lifts(paw, now) {
+                (2. + 0.7 * hurry, 0., -0.03)
             } else if taps & bit != 0 {
                 (5., [4.5, -4.5][paw], -0.09)
+            } else if paw == 0 || !controls.on_mouse {
+                (2. * hurry, 0., 0.)
             } else {
                 (0., 0., 0.)
             };

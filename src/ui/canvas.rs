@@ -11,7 +11,7 @@ use resvg::{
     usvg::Tree,
 };
 
-use super::theme::{Icon, Rgb, WHITE};
+use super::theme::{Icon, Rgb, BASE};
 use crate::{
     art::{Painter, Pose},
     domain::{catalog::DeskTheme, types::CatOutfit},
@@ -83,6 +83,19 @@ pub struct Portrait<'a> {
     pub cat: &'a str,
     pub outfit: &'a CatOutfit,
     pub desk: Option<DeskTheme>,
+    /// The right paw rests on the mouse instead of the keyboard.
+    pub on_mouse: bool,
+}
+
+/// The place behind a cat.
+#[derive(Clone, Copy)]
+pub struct Backdrop {
+    pub svg: &'static str,
+    pub area: Area,
+    pub view: Area,
+    pub radius: f32,
+    /// Text stands on the left side.
+    pub shaded: bool,
 }
 
 pub struct Canvas {
@@ -93,6 +106,8 @@ pub struct Canvas {
     bold: Font,
     icons: HashMap<(Icon, Rgb, u32, u32), Pixmap>,
     cats: HashMap<String, Pixmap>,
+    /// The key is the text of the picture, which is part of the program, and its size.
+    scenes: HashMap<(*const u8, u32, u32), Pixmap>,
 }
 
 fn load_font(bytes: &[u8]) -> Font {
@@ -115,6 +130,7 @@ impl Canvas {
             bold: load_font(include_bytes!("../../assets/fonts/Fredoka-Bold.ttf")),
             icons: HashMap::new(),
             cats: HashMap::new(),
+            scenes: HashMap::new(),
         }
     }
 
@@ -128,6 +144,7 @@ impl Canvas {
         self.dpi = dpi;
         self.icons.clear();
         self.cats.clear();
+        self.scenes.clear();
     }
 
     /// Limits everything drawn from now on to `area`.
@@ -154,26 +171,6 @@ impl Canvas {
 
     pub fn round_rect(&mut self, area: Area, radius: f32, color: Rgb) {
         self.fill(round_path(area, radius, radius), &solid(color));
-    }
-
-    /// Only the top corners are round.
-    pub fn top_gradient(&mut self, area: Area, radius: f32, [from, to]: [Rgb; 2]) {
-        let stop = |at, [r, g, b]: Rgb| GradientStop::new(at, Color::from_rgba8(r, g, b, 255));
-        let shader = LinearGradient::new(
-            Point::from_xy(area.x, area.y),
-            Point::from_xy(area.x + area.w, area.y + area.h * 0.4),
-            vec![stop(0., from), stop(1., to)],
-            SpreadMode::Pad,
-            Transform::identity(),
-        );
-        if let Some(shader) = shader {
-            let paint = Paint {
-                shader,
-                anti_alias: true,
-                ..Default::default()
-            };
-            self.fill(round_path(area, radius, 0.), &paint);
-        }
     }
 
     pub fn outline(&mut self, area: Area, radius: f32, width: f32, color: Rgb) {
@@ -216,8 +213,37 @@ impl Canvas {
         self.vector(icon, color, Area::new(x, y, size, size));
     }
 
-    pub fn sky(&mut self, area: Area) {
-        self.vector(Icon::Sky, WHITE, area);
+    /// A picture of a place with round top corners. It fills `area`, and only the part in
+    /// `view` is drawn.
+    pub fn backdrop(&mut self, backdrop: Backdrop, opacity: f32) {
+        let Backdrop {
+            svg,
+            area,
+            view,
+            radius,
+            shaded,
+        } = backdrop;
+        let (w, h) = self.device_size(view);
+        let (clip, dpi) = (self.clip_bounds(), self.dpi);
+        let picture = self.scenes.entry((svg.as_ptr(), w, h)).or_insert_with(|| {
+            let size = (area.w * dpi, area.h * dpi);
+            let shift = ((area.x - view.x) * dpi, (area.y - view.y) * dpi);
+            let mut picture = Pixmap::new(w, h).expect("a scene is never empty");
+            draw_svg(svg, size, shift, &mut picture);
+            let all = Area::new(0., 0., w as f32, h as f32);
+            if shaded {
+                shade_left(&mut picture, all);
+            }
+            if let (Some(path), Some(mut mask)) =
+                (round_path(all, radius * dpi, 0.), Mask::new(w, h))
+            {
+                mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
+                picture.apply_mask(&mask);
+            }
+            picture
+        });
+        let at = origin(view, dpi);
+        blit_faded(&mut self.pixels, picture, at, clip, opacity);
     }
 
     fn vector(&mut self, icon: Icon, color: Rgb, area: Area) {
@@ -231,19 +257,33 @@ impl Canvas {
     }
 
     pub fn cat(&mut self, portrait: Portrait, area: Area) {
-        let Portrait { cat, outfit, desk } = portrait;
+        self.faded_cat(portrait, area, 1.);
+    }
+
+    pub fn faded_cat(&mut self, portrait: Portrait, area: Area, opacity: f32) {
+        let Portrait {
+            cat,
+            outfit,
+            desk,
+            on_mouse,
+        } = portrait;
         let (w, h) = self.device_size(area);
         let clip = self.clip_bounds();
-        let key = format!("{cat} {outfit:?} {desk:?} {w}x{h}");
+        let key = format!("{cat} {outfit:?} {desk:?} {on_mouse} {w}x{h}");
         if self.cats.len() >= MAX_CACHED_CATS && !self.cats.contains_key(&key) {
             self.cats.clear();
         }
         let picture = self.cats.entry(key).or_insert_with(|| {
             let mut painter = Painter::new(w, h);
-            painter.draw(cat, outfit, Pose::default(), desk);
+            let mut pose = Pose::default();
+            if on_mouse {
+                (pose.travel, pose.travel_y) = (43., 5.);
+            }
+            painter.draw(cat, outfit, pose, desk);
             painter.pixels
         });
-        blit(&mut self.pixels, picture, origin(area, self.dpi), clip);
+        let at = origin(area, self.dpi);
+        blit_faded(&mut self.pixels, picture, at, clip, opacity);
     }
 
     fn device_size(&self, area: Area) -> (u32, u32) {
@@ -398,12 +438,36 @@ fn round_path(area: Area, top: f32, bottom: f32) -> Option<Path> {
 }
 
 fn rasterize(svg: &str, w: u32, h: u32) -> Pixmap {
-    let tree = Tree::from_str(svg, &Default::default()).expect("the embedded icons are valid");
     let mut picture = Pixmap::new(w, h).expect("an icon is never empty");
-    let size = tree.size();
-    let scale = Transform::from_scale(w as f32 / size.width(), h as f32 / size.height());
-    resvg::render(&tree, scale, &mut picture.as_mut());
+    draw_svg(svg, (w as f32, h as f32), (0., 0.), &mut picture);
     picture
+}
+
+fn draw_svg(svg: &str, (w, h): (f32, f32), (x, y): (f32, f32), target: &mut Pixmap) {
+    let tree = Tree::from_str(svg, &Default::default()).expect("the embedded pictures are valid");
+    let size = tree.size();
+    let scale = Transform::from_scale(w / size.width(), h / size.height());
+    resvg::render(&tree, scale.post_translate(x, y), &mut target.as_mut());
+}
+
+/// Makes the left side darker, for the text on it.
+fn shade_left(picture: &mut Pixmap, all: Area) {
+    let [r, g, b] = BASE;
+    let stop = |at, alpha| GradientStop::new(at, Color::from_rgba8(r, g, b, alpha));
+    let shader = LinearGradient::new(
+        Point::from_xy(0., 0.),
+        Point::from_xy(all.w, 0.),
+        vec![stop(0., 145), stop(0.3, 115), stop(0.44, 0)],
+        SpreadMode::Pad,
+        Transform::identity(),
+    );
+    if let (Some(shader), Some(rect)) = (shader, all.to_rect()) {
+        let paint = Paint {
+            shader,
+            ..Default::default()
+        };
+        picture.fill_rect(rect, &paint, Transform::identity(), None);
+    }
 }
 
 fn origin(area: Area, dpi: f32) -> (i32, i32) {
@@ -411,11 +475,16 @@ fn origin(area: Area, dpi: f32) -> (i32, i32) {
 }
 
 /// Copies the part of `source` that is inside the clip bounds.
-fn blit(
+fn blit(target: &mut Pixmap, source: &Pixmap, at: (i32, i32), clip: [i32; 4]) {
+    blit_faded(target, source, at, clip, 1.);
+}
+
+fn blit_faded(
     target: &mut Pixmap,
     source: &Pixmap,
     (x, y): (i32, i32),
     [left, top, right, bottom]: [i32; 4],
+    opacity: f32,
 ) {
     let (x0, y0) = ((left - x).max(0), (top - y).max(0));
     let w = (right - x).min(source.width() as i32) - x0;
@@ -429,7 +498,10 @@ fn blit(
             x + x0,
             y + y0,
             part.as_ref(),
-            &PixmapPaint::default(),
+            &PixmapPaint {
+                opacity,
+                ..Default::default()
+            },
             Transform::identity(),
             None,
         );

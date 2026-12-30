@@ -65,6 +65,8 @@ impl KeySet {
 pub(super) struct KeyTracker {
     left: KeySet,
     right: KeySet,
+    /// Whether the left and the right paw had keys that were forgotten. They may still come up.
+    forgotten: [bool; 2],
     last_event_ms: u64,
     /// The paw for the next key in the middle, such as space.
     next: Paw,
@@ -75,6 +77,7 @@ impl KeyTracker {
         Self {
             left: KeySet([0; 4]),
             right: KeySet([0; 4]),
+            forgotten: [false; 2],
             last_event_ms: 0,
             next: Paw::Left,
         }
@@ -83,6 +86,8 @@ impl KeyTracker {
     /// Returns `None` for a repeat. `paw` is `None` for keys that both paws take in turn.
     pub fn press(&mut self, key: u32, paw: Option<Paw>, now_ms: u64) -> Option<TapKind> {
         if now_ms.saturating_sub(self.last_event_ms) >= STALE_KEY_MS {
+            self.forgotten[0] |= !self.left.is_empty();
+            self.forgotten[1] |= !self.right.is_empty();
             self.left = KeySet::default();
             self.right = KeySet::default();
         }
@@ -112,10 +117,16 @@ impl KeyTracker {
     /// Returns the paw to lift, if no other key keeps it down.
     pub fn release(&mut self, key: u32, now_ms: u64) -> Option<TapKind> {
         self.last_event_ms = now_ms;
-        if self.left.remove(key) {
-            self.left.is_empty().then_some(TapKind::LeftPawUp)
-        } else if self.right.remove(key) {
-            self.right.is_empty().then_some(TapKind::RightPawUp)
+        let was_left = self.left.remove(key);
+        let was_right = !was_left && self.right.remove(key);
+        // A key that is in neither set may be one that was held for long and forgotten.
+        let is_lost = !was_left && !was_right;
+        if self.left.is_empty() && (was_left || is_lost && self.forgotten[0]) {
+            self.forgotten[0] = false;
+            Some(TapKind::LeftPawUp)
+        } else if self.right.is_empty() && (was_right || is_lost && self.forgotten[1]) {
+            self.forgotten[1] = false;
+            Some(TapKind::RightPawUp)
         } else {
             None
         }
@@ -367,6 +378,17 @@ mod tests {
         assert_eq!(keys.press(65, left, 2_500), Some(TapKind::LeftPaw));
         assert_eq!(keys.release(65, 2_600), Some(TapKind::LeftPawUp));
         assert_eq!(keys.release(65, 2_700), None);
+    }
+
+    #[test]
+    fn a_forgotten_key_still_lifts_its_paw() {
+        let mut keys = KeyTracker::new();
+        assert_eq!(keys.press(87, Some(Paw::Left), 0), Some(TapKind::LeftPaw));
+        let right = Some(Paw::Right);
+        assert_eq!(keys.press(74, right, 3_000), Some(TapKind::RightPaw));
+        assert_eq!(keys.release(74, 3_050), Some(TapKind::RightPawUp));
+        assert_eq!(keys.release(87, 3_500), Some(TapKind::LeftPawUp));
+        assert_eq!(keys.release(87, 3_600), None);
     }
 
     #[test]

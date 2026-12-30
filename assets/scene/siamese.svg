@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 334 108" preserveAspectRatio="none">
+<defs>
+<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6a4d58"/><stop offset="1" stop-color="#7a5860"/></linearGradient>
+</defs>
+<rect width="334" height="108" fill="url(#sky)"/>
+<rect x="140" y="-10" width="184" height="86" rx="9" fill="#6f8ba6" stroke="#453240" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<path fill="#5f7a95" d="M142 74V58c14-8 26-8 40-2s44 4 64-3 50-6 76 2v19Z"/>
+<path fill="none" stroke="#cfe0ec" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" opacity=".75" d="M178 12l-2 6M190 32l-2 6M208 8l-2 6M250 6l-2 6M318 40l-2 6M306 10l-2 6"/>
+<path fill="none" stroke="#453240" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M232-4v79"/>
+<g transform="translate(12 0)"><path fill="#d98f86" stroke="#5a3543" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M126-6h28c1 22-3 40-14 52 2 10 1 20-2 30q-7 1.500-13 0 3-42 1-82Z"/><path fill="none" stroke="#b56f70" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" d="M135 0q1 22-2 40M145 0q0 18-5 32"/><path fill="none" stroke="#ffd9a8" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M126.500 46q7 2 13.500 0"/></g>
+<path fill="#a3745c" stroke="#5a3b3c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M-6 77q170-2 346 0v8q-170 1.500-346 0Z"/>
+<rect y="94" width="334" height="14" fill="#5c434c"/>
+<g transform="translate(14 0)"><g stroke="#4e3140" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="none" stroke-width="2.200" d="M166 65.500c6-1 6.500 7.500-.500 7"/><path fill="#fff0dc" d="M149 60.500h17.500c.300 8-.700 13-3.500 16.500q-5.200 1-10.500 0c-2.800-3.500-3.800-8.500-3.500-16.500Z"/></g><path fill="#a9cf93" d="M150.500 62h14.500q0 2.300-.300 3.500-7 1.500-14 0Z"/>
+<path fill="none" stroke="#fff4e6" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" opacity=".7" d="M154.500 55q-2.500-3 0-6t0-6M161 55q-2.500-3 0-6"/></g>
+</svg>

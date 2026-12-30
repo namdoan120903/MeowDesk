@@ -74,6 +74,11 @@ impl Voice {
 
 impl Drop for Voice {
     fn drop(&mut self) {
+        if let Some(player) = &mut self.player {
+            // This fails when it has finished, which is fine.
+            let _ = player.kill();
+            let _ = player.wait();
+        }
         let _ = std::fs::remove_file(&self.file);
     }
 }

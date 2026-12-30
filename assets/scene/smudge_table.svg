@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 334 108" preserveAspectRatio="none">
+<defs>
+<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#232850"/><stop offset="0.5" stop-color="#3a4580"/><stop offset="1" stop-color="#6272aa"/></linearGradient>
+<radialGradient id="moon"><stop offset="0" stop-color="#f6e7b4" stop-opacity="0.6"/><stop offset=".45" stop-color="#f6e7b4" stop-opacity="0.23"/><stop offset="1" stop-color="#f6e7b4" stop-opacity="0"/></radialGradient>
+</defs>
+<rect width="334" height="108" fill="url(#sky)"/>
+<circle cx="250" cy="42" r="78" fill="url(#moon)"/><circle cx="250" cy="41" r="36" fill="#fbecb8"/>
+<path fill="#efdca0" d="M226 18q4-3.500 7 0t-2.500 6-4.500-6ZM266 13q3-1.500 4.500 1t-3 3.500-1.500-4.500Z"/>
+<g fill="#d5dcff"><circle cx="136" cy="16" r="1.3"/><circle cx="172" cy="28" r="1.1"/><circle cx="318" cy="14" r="1.3"/><circle cx="98" cy="40" r="1"/><circle cx="30" cy="44" r="1"/><circle cx="196" cy="8" r="1"/></g>
+<path fill="#35407a" d="M0 80c36-14 70-16 112-7s88 13 132 4 66-9 90-4v35H0Z"/>
+<path fill="#232a55" d="M0 95c60-9 120-8 176-4s110 3 158-2v19H0Z"/>
+<g transform="translate(12 0)"><path fill="#5a4a63" stroke="#1c2045" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M138.500 93c2-5 2.300-9.500 1.500-15h23c-.700 5.500 0 10 2.500 15q-13.500 2-27 0Z"/><ellipse cx="151.500" cy="78" rx="11.600" ry="3" fill="#8b7488" stroke="#1c2045" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+<path fill="#8a7fa8" stroke="#1c2045" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M141 50c0 0 .300 4 1 6-2.500 11 .500 21.500 9.500 21.500S163.500 67 161 56c.700-2 1-6 1-6q-3.500.500-5.500 2.800-5-1.600-10 0Q144.500 50.500 141 50Z"/>
+<path fill="#cfc6e2" d="M146 68.500q5.500-4 11 0-1 7-5.500 7t-5.500-7Z"/>
+<g fill="#ffe08a" stroke="#1c2045" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="147" cy="60" r="3.900"/><circle cx="156" cy="60" r="3.900"/></g><circle cx="147.600" cy="60" r="1.600" fill="#1c2045"/><circle cx="155.400" cy="60" r="1.600" fill="#1c2045"/><path fill="#ffb277" d="M150 63.500h3l-1.500 2.800Z"/></g>
+</svg>

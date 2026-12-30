@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 334 108" preserveAspectRatio="none">
+<defs>
+<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#231e4c"/><stop offset="0.5" stop-color="#43307a"/><stop offset="1" stop-color="#7a4c94"/></linearGradient>
+<radialGradient id="halo"><stop offset="0" stop-color="#ffc79a" stop-opacity="0.35"/><stop offset=".45" stop-color="#ffc79a" stop-opacity="0.13"/><stop offset="1" stop-color="#ffc79a" stop-opacity="0"/></radialGradient>
+</defs>
+<rect width="334" height="108" fill="url(#sky)"/>
+<circle cx="160" cy="29" r="30" fill="url(#halo)"/>
+<g transform="translate(160 29)"><ellipse rx="18" ry="5.500" transform="rotate(-22)" fill="none" stroke="#e8bd96" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/><circle r="11" fill="#f4ae78" stroke="#6d3d62" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path fill="none" stroke="#dc8a5e" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M-6.500-5q6 1.500 11-1"/><path transform="rotate(-22)" fill="none" stroke="#ffe6c0" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" d="M-18 0A18 5.500 0 0 0 18 0"/></g>
+<path fill="#ffedcd" d="M196 7q0.9 4.1 5 5q-4.1 0.9-5 5q-0.9-4.1-5-5q4.1-0.9 5-5ZM326 29.5q0.81 3.7 4.5 4.5q-3.7 0.81-4.5 4.5q-0.81-3.7-4.5-4.5q3.7-0.81 4.5-4.5Z"/>
+<g fill="#cdbff2"><circle cx="130" cy="14" r="1.2"/><circle cx="176" cy="48" r="1.2"/><circle cx="249" cy="8" r="1.2"/><circle cx="312" cy="10" r="1.1"/><circle cx="60" cy="38" r="1"/><circle cx="108" cy="30" r="1"/></g>
+<path fill="#8466ac" d="M0 97c60-13 116-14 172-10s112 3 162-3v24H0Z"/>
+<path fill="#7154998c" d="M116 98q7-3 14 0-7 3-14 0ZM318 95q6-2.500 12 0-6 2.500-12 0Z"/>
+<g transform="translate(12 0)"><g stroke="#3b2a5e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path fill="none" stroke-width="2.400" d="M147 76l-7 16M148 76l8 16M147.500 77v13"/><path fill="#ff9db5" d="M134.500 78.500l20-15.500 5.500 7-20 15q-6-1-5.500-6.500Z"/><path fill="#fff3f6" d="M152.500 62.500q1-2.500 3.500-3 5 3 7 8.500-.500 2.500-3 3.500-4-3.500-7.500-9Z"/></g></g>
+</svg>

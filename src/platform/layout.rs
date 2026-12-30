@@ -63,14 +63,28 @@ pub fn eye_offset(cursor: (i32, i32), cat: Rect) -> (i8, i8) {
     )
 }
 
-/// Maps cursor position across the full primary work area into balanced desk-mouse offsets
-/// (horizontal `-6..=6`, vertical `-3..=3`) so the cat slides its mouse evenly in all 4 directions.
-pub fn screen_mouse_offset(cursor: (i32, i32), area: Rect) -> (i8, i8) {
+/// Where the cat's mouse starts on its pad for a cursor in this area: horizontal `-6..=6`,
+/// vertical `-3..=3`. Not rounded, or a slow hand would move the mouse in jerks.
+pub fn screen_mouse_offset(cursor: (i32, i32), area: Rect) -> (f32, f32) {
     let w = (area.right - area.left).max(1) as f64;
     let h = (area.bottom - area.top).max(1) as f64;
     let nx = ((cursor.0 - area.left) as f64 / w).clamp(0.0, 1.0) * 2.0 - 1.0;
     let ny = ((cursor.1 - area.top) as f64 / h).clamp(0.0, 1.0) * 2.0 - 1.0;
-    ((nx * 6.0).round() as i8, (ny * 3.0).round() as i8)
+    ((nx * 6.0) as f32, (ny * 3.0) as f32)
+}
+
+/// Moves the cat's mouse as far as the hand moved the real one, up to the edge of the pad. It
+/// does not depend on where the cursor is, so it goes on smoothly on the next monitor, and a hand
+/// that turns back at the edge is seen at once.
+pub fn slide_mouse(offset: (f32, f32), from: (i32, i32), to: (i32, i32), area: Rect) -> (f32, f32) {
+    let w = (area.right - area.left).max(1) as f32;
+    let h = (area.bottom - area.top).max(1) as f32;
+    let dx = to.0.saturating_sub(from.0) as f32 / w * 12.0;
+    let dy = to.1.saturating_sub(from.1) as f32 / h * 6.0;
+    (
+        (offset.0 + dx).clamp(-6.0, 6.0),
+        (offset.1 + dy).clamp(-3.0, 3.0),
+    )
 }
 
 /// Prefer the left side, then the right. Split the row when neither side fits.
@@ -213,9 +227,9 @@ mod tests {
     #[test]
     fn maps_cursor_across_full_screen_into_balanced_mouse_offsets() {
         let area = Rect::new(0, 0, 1920, 1080);
-        assert_eq!(screen_mouse_offset((0, 0), area), (-6, -3));
-        assert_eq!(screen_mouse_offset((960, 540), area), (0, 0));
-        assert_eq!(screen_mouse_offset((1920, 1080), area), (6, 3));
+        assert_eq!(screen_mouse_offset((0, 0), area), (-6., -3.));
+        assert_eq!(screen_mouse_offset((960, 540), area), (0., 0.));
+        assert_eq!(screen_mouse_offset((1920, 1080), area), (6., 3.));
     }
 
     #[test]

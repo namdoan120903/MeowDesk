@@ -5,19 +5,24 @@ use std::cmp::Reverse;
 use super::{
     canvas::{bold, regular, Area},
     cat_name,
-    format::{compact, duration, grouped, truncate, weekday},
+    format::{compact, duration, weekday},
     theme::{
-        Icon, BARS, BASE, DIVIDER, LAVENDER, LILAC, LILAC_HOVER, MINT, MUTED, PEACH, PINK, ROSE,
-        RULE, SKY, TILE, WHITE,
+        Icon, BARS, BASE, DIVIDER, LAVENDER, LILAC, LILAC_HOVER, MINT, MUTED, PEACH, PINK,
+        PINK_INK, ROSE, RULE, TILE, TRACK, WHITE,
     },
+    week::{draw_bars, Day, CAT, YOU},
     HitTarget, UiPanel, LEFT, WIDTH,
 };
 use crate::domain::types::{CatProgress, DailyStats, EngineSnapshot, SmartFocusConsent};
 
-const CARD_H: f32 = 150.;
-const SKY_H: f32 = 98.;
+const CARD_H: f32 = 160.;
+const SKY_H: f32 = 108.;
+/// The part of the card where the cats can be dragged.
+pub(super) const PAGES: Area = Area::new(LEFT, 94., WIDTH, SKY_H);
+/// The name, the level, and its bar end before the things beside the cat.
+const ROW_W: f32 = 112.;
 /// Bottom of the bars in the week view.
-const BARS_BASE: f32 = 377.;
+const BARS_BASE: f32 = 382.;
 
 impl UiPanel {
     pub fn set_past_days(&mut self, days: Option<Vec<DailyStats>>) {
@@ -30,24 +35,20 @@ impl UiPanel {
         self.past_days.is_some()
     }
 
-    /// Whether some of the last days were counted before each cat had its own numbers.
-    fn has_unknown_days(&self) -> bool {
-        self.past_days.iter().flatten().any(|day| !day.knows_cats())
-    }
-
     /// Counters of the last seven days, including today. `None` while some cannot be read.
     pub(super) fn week_total(&self, today: &DailyStats) -> Option<DailyStats> {
         Some(self.of_chosen(&self.week_of_all(today)?))
     }
 
-    /// The same for the shared picture, which cannot explain that some days are not known for
-    /// the chosen cat. It shows the numbers of all cats then.
-    pub(super) fn week_to_share(&self, today: &DailyStats) -> Option<DailyStats> {
-        if self.has_unknown_days() {
-            self.week_of_all(today)
-        } else {
-            self.week_total(today)
-        }
+    /// The last seven days, including today, as the panel shows them.
+    pub(super) fn week_days(&self, today: &DailyStats) -> Vec<Day> {
+        let days = self.past_days.iter().flatten().chain([today]);
+        days.map(|day| Day {
+            date: day.date.clone(),
+            stats: self.of_chosen(day),
+            knows_work: self.stats_cat.is_none() || day.knows_cats(),
+        })
+        .collect()
     }
 
     fn week_of_all(&self, today: &DailyStats) -> Option<DailyStats> {
@@ -66,54 +67,37 @@ impl UiPanel {
         }
     }
 
-    /// The chosen cat, or the first one while the numbers of all cats are shown.
-    pub(super) fn shown_cat(&self, snap: &EngineSnapshot) -> String {
-        self.stats_cat
-            .clone()
-            .unwrap_or_else(|| snap.settings.active_cats[0].clone())
-    }
-
     pub(super) fn render_stats(&mut self, snap: &EngineSnapshot) {
         let active = &snap.settings.active_cats;
         // The chosen cat may have left the desk.
         self.stats_cat.take_if(|id| !active.contains(id));
 
-        let mut chips = vec![("All".to_string(), None)];
-        chips.extend(
-            active
-                .iter()
-                .map(|id| (truncate(cat_name(id), 9), Some(id.clone()))),
-        );
-        let chips = chips
-            .into_iter()
-            .map(|(name, id)| (name, self.stats_cat == id, HitTarget::StatsCat(id)))
-            .collect();
-        self.chips(Area::new(LEFT, 93., WIDTH, 27.), 10., 12.5, chips);
-
-        let card = Area::new(LEFT, 126., WIDTH, CARD_H);
+        let card = Area::new(LEFT, PAGES.y, WIDTH, CARD_H);
         let y = card.y + CARD_H + 12.;
         if self.show_week {
             let week = self.week_total(&snap.today);
-            self.render_stats_card(snap, week.as_ref(), "Active in 7 days", card);
-            self.render_section_title("Last 7 days", "Today", y);
+            self.render_stats_card(snap, week.as_ref(), card);
             if week.is_some() {
+                let cat = self.week_of_cat;
+                let choices = [
+                    ("You", !cat, HitTarget::WeekOfCat(false)),
+                    ("Cat", cat, HitTarget::WeekOfCat(true)),
+                ];
+                self.switch(Area::new(LEFT, y - 2., 112., 26.), choices);
                 self.render_share_button(y);
-                self.render_week(&snap.today, y + 28.);
+                self.render_week(&snap.today, y + 30.);
             } else {
+                self.render_section_title("Last 7 days", y);
                 let text = "Past days can't be read right now.";
                 self.canvas.text(text, (17., y + 25.), regular(13., MUTED));
             }
         } else {
             let today = self.of_chosen(&snap.today);
-            self.render_stats_card(snap, Some(&today), "Active today", card);
-            // Apps are not counted for each cat.
-            let title = match self.stats_cat {
-                Some(_) => "App activity · all cats",
-                None => "App activity",
-            };
-            self.render_section_title(title, "7 days", y);
+            self.render_stats_card(snap, Some(&today), card);
+            // It is what the user did, so it stays the same for every cat.
+            self.render_section_title("App activity", y);
             if snap.settings.smart_focus_consent == SmartFocusConsent::Granted {
-                self.render_apps(&snap.today, y + 25., 4);
+                self.render_apps(&snap.today, y + 25., 5);
             } else {
                 self.render_tracking_offer(y + 25.);
             }
@@ -121,73 +105,66 @@ impl UiPanel {
     }
 
     /// `stats` is `None` when the numbers are not known.
-    fn render_stats_card(
-        &mut self,
-        snap: &EngineSnapshot,
-        stats: Option<&DailyStats>,
-        title: &str,
-        card: Area,
-    ) {
+    fn render_stats_card(&mut self, snap: &EngineSnapshot, stats: Option<&DailyStats>, card: Area) {
         self.canvas.round_rect(card, 15., TILE);
         let sky = Area { h: SKY_H, ..card };
-        self.canvas.top_gradient(sky, 15., SKY);
-        self.canvas.sky(sky);
+        self.render_scene(snap, sky, 15.);
 
         let x = card.x + 18.;
-        self.canvas
-            .text(title, (x, card.y + 10.), bold(14.5, LAVENDER));
+        // It is on the card because all numbers follow it.
+        let week = self.show_week;
+        let choices = [
+            ("Today", !week, HitTarget::ShowWeek(false)),
+            ("7 days", week, HitTarget::ShowWeek(true)),
+        ];
+        self.switch(Area::new(card.x + 14., card.y + 8., 126., 26.), choices);
         let active = stats.map_or("–".to_string(), |s| duration(s.active_seconds));
         // Weekly totals can be long, so keep them clear of the stars.
         let fits = self.canvas.measure(&active, bold(33., WHITE)) <= 122.;
-        let (size, y) = if fits { (33., 34.) } else { (28., 38.) };
-        self.canvas
-            .text(&active, (x, card.y + y), bold(size, WHITE));
-        // This row stays empty for all cats, so that nothing jumps when one is chosen.
+        let (size, y) = if fits { (33., 38.) } else { (28., 42.) };
+        let style = bold(size, WHITE);
+        self.canvas.text(&active, (x, card.y + y), style);
+        // The row below says what the time is, or how far the chosen cat has come.
+        if self.stats_cat.is_none() {
+            self.canvas
+                .text("working", (x, card.y + 78.), bold(14., LAVENDER));
+        }
         let progress = self.stats_cat.as_ref();
-        let progress = progress.and_then(|id| snap.cat_progress.get(id));
-        let mut show_progress = false;
-        if let Some(progress) = progress {
-            let level = format!("Lv {}", progress.level);
-            let style = bold(12.5, PINK);
-            self.canvas.text(&level, (x, card.y + 74.), style);
-            let left = x + self.canvas.measure(&level, style) + 8.;
-            let bar = Area::new(left, card.y + 80., x + 122. - left, 5.);
-            self.canvas.round_rect(bar, 2.5, RULE);
-            let done = progress.current_xp as f32 / progress.level_size() as f32;
-            let w = (bar.w * done).max(5.);
-            self.canvas.round_rect(Area { w, ..bar }, 2.5, PINK);
-            // Larger than the bar, which is hard to hit.
-            let row = Area::new(x, card.y + 73., 122., 20.);
-            show_progress = self.hit(row, HitTarget::Level);
+        if let Some(progress) = progress.and_then(|id| snap.cat_progress.get(id)) {
+            self.render_level(progress, (x, card.y + 79.));
         }
 
-        // A click on the cat drops a fish for it.
-        let mut portrait = Area::new(card.x + card.w - 153., card.y + 9., 147., 82.);
-        if self.hit(portrait, HitTarget::FeedCat) {
-            portrait.y -= 2.;
-        }
-        let cat = self.shown_cat(snap);
-        let outfit = snap.settings.outfit(&cat);
-        self.draw_cat(snap, &cat, &outfit, portrait);
+        let cats = Area::new(card.x + card.w - 166., card.y + 4., 164., 88.);
+        self.render_pages(snap, cats);
         self.render_counters(
             stats,
             Area::new(card.x, card.y + SKY_H, card.w, CARD_H - SKY_H),
         );
-        if let Some(progress) = progress.filter(|_| show_progress) {
-            self.render_level_tip(progress, (x - 6., card.y + 94.));
-        }
     }
 
-    /// A bubble with the exact progress. It lies over whatever is below the bar.
-    fn render_level_tip(&mut self, progress: &CatProgress, (x, y): (f32, f32)) {
-        let (done, size) = (progress.current_xp, progress.level_size());
-        let next = progress.level + 1;
-        let text = format!("{} / {} to Lv {next}", grouped(done), grouped(size));
+    /// The name, the level, and a bar. Under the pointer, the numbers behind the bar.
+    fn render_level(&mut self, progress: &CatProgress, (x, y): (f32, f32)) {
         let style = bold(12.5, WHITE);
-        let bubble = Area::new(x, y, self.canvas.measure(&text, style) + 20., 26.);
-        self.canvas.round_rect(bubble, 9., BASE);
-        self.canvas.outline(bubble, 9., 1.5, PINK);
-        self.canvas.label(&text, bubble, style);
+        // Larger than the bar, which is hard to hit.
+        let row = Area::new(x, y - 1., ROW_W, 20.);
+        if self.hit(row, HitTarget::Level) {
+            let [done, size] = [progress.current_xp, progress.level_size()].map(compact);
+            let text = format!("{done} / {size} to Lv {}", progress.level + 1);
+            self.canvas.text(&text, (x, y + 0.5), bold(11.5, WHITE));
+            return;
+        }
+        let name = cat_name(self.stats_cat.as_deref().unwrap_or_default());
+        self.canvas.text(name, (x, y), style);
+        let after = x + self.canvas.measure(name, style) + 6.;
+        let style = bold(12.5, PINK);
+        let level = format!("Lv {}", progress.level);
+        self.canvas.text(&level, (after, y), style);
+        let left = after + self.canvas.measure(&level, style) + 7.;
+        let bar = Area::new(left, y + 6., x + ROW_W - left, 5.);
+        self.canvas.round_rect(bar, 2.5, RULE);
+        let done = progress.current_xp as f32 / progress.level_size() as f32;
+        let w = (bar.w * done).max(5.);
+        self.canvas.round_rect(Area { w, ..bar }, 2.5, PINK);
     }
 
     fn render_counters(&mut self, stats: Option<&DailyStats>, row: Area) {
@@ -207,6 +184,15 @@ impl UiPanel {
             if i > 0 {
                 let line = Area::new(x.round(), row.y + 12., 1., 28.);
                 self.canvas.rect(line, DIVIDER);
+            }
+            // The fish is also the button that drops one.
+            let mut label = label;
+            if icon == Icon::Fish {
+                let area = Area::new(x + 4., row.y + 3., w - 7., row.h - 7.);
+                if self.hover == Some(HitTarget::FeedCat) {
+                    label = "feed";
+                }
+                self.button(area, 11., [RULE, DIVIDER], HitTarget::FeedCat);
             }
             // Large numbers get smaller, so they stay clear of the lines.
             let fits = self.canvas.measure(&value, bold(16., WHITE)) <= w - 28.;
@@ -228,12 +214,28 @@ impl UiPanel {
         }
     }
 
-    /// A heading, and the button that switches between today and the week.
-    fn render_section_title(&mut self, title: &str, other_view: &str, y: f32) {
+    /// Two choices beside each other.
+    fn switch(&mut self, track: Area, choices: [(&str, bool, HitTarget); 2]) {
+        self.canvas.round_rect(track, 13., TRACK);
+        let w = track.w * 0.5;
+        for (i, (label, selected, target)) in choices.into_iter().enumerate() {
+            let area = Area {
+                x: track.x + i as f32 * w,
+                w,
+                ..track
+            };
+            let hovered = self.hit(area, target);
+            if selected || hovered {
+                let color = if selected { PINK } else { RULE };
+                self.canvas.round_rect(area.inset(2.5), 10.5, color);
+            }
+            let ink = if selected { PINK_INK } else { MUTED };
+            self.canvas.label(label, area, bold(12., ink));
+        }
+    }
+
+    fn render_section_title(&mut self, title: &str, y: f32) {
         self.canvas.text(title, (17., y), bold(16.5, WHITE));
-        let area = Area::new(279., y - 2., 66., 25.);
-        self.button(area, 12.5, [TILE, RULE], HitTarget::ToggleWeek);
-        self.canvas.label(other_view, area, bold(12.5, PINK));
     }
 
     fn render_share_button(&mut self, y: f32) {
@@ -242,7 +244,7 @@ impl UiPanel {
         } else {
             "Save picture"
         };
-        let area = Area::new(169., y - 2., 104., 25.);
+        let area = Area::new(241., y - 2., 104., 25.);
         self.button(area, 12.5, [LILAC, LILAC_HOVER], HitTarget::ShareWeek);
         self.canvas.label(label, area, bold(12.5, BASE));
     }
@@ -250,8 +252,8 @@ impl UiPanel {
     fn render_tracking_offer(&mut self, y: f32) {
         let style = regular(13., MUTED);
         let lines = [
-            "See time spent in each app. Only app names and durations",
-            "are saved on this device.",
+            "See how long you use each app. Only names and",
+            "times are saved, and only on this device.",
         ];
         for (i, line) in lines.into_iter().enumerate() {
             self.canvas.text(line, (17., y + i as f32 * 18.), style);
@@ -293,49 +295,48 @@ impl UiPanel {
         }
     }
 
-    /// Keys per day as bars.
+    /// What the user did each day, or what the cats got. The line above the bars has the
+    /// numbers of the day under the pointer, or of today.
     fn render_week(&mut self, today: &DailyStats, top: f32) {
-        let days: Vec<_> = self
-            .past_days
-            .iter()
-            .flatten()
-            .chain([today])
-            .map(|day| {
-                let known = self.stats_cat.is_none() || day.knows_cats();
-                (weekday(&day.date), known.then(|| self.of_chosen(day).keys))
-            })
-            .collect();
-        let most = days
-            .iter()
-            .filter_map(|day| day.1)
-            .max()
-            .unwrap_or(0)
-            .max(1);
-        let tallest = BARS_BASE - top - 15.;
+        let days = self.week_days(today);
+        let series = if self.week_of_cat { &CAT } else { &YOU };
+        let last = days.len() - 1;
+        let shown = match self.hover {
+            Some(HitTarget::WeekDay(day)) => day.min(last),
+            _ => last,
+        };
+        let line = Area::new(17., top, 60., 18.);
+        let name = weekday(&days[shown].date);
+        self.canvas.text_left(&name, line, bold(13., WHITE));
+        for (i, one) in series.iter().enumerate() {
+            let x = 76. + i as f32 * 94.;
+            self.canvas.icon(one.icon, one.color, (x, top + 1.), 16.);
+            let area = Area { x: x + 21., ..line };
+            let text = one.text_of_day(&days[shown]);
+            self.canvas.text_left(&text, area, bold(13., WHITE));
+        }
+
         let w = WIDTH / days.len() as f32;
-        for (i, (label, keys)) in days.iter().enumerate() {
-            let middle = LEFT + (i as f32 + 0.5) * w;
-            let is_today = i + 1 == days.len();
-            let count = keys.map_or("–".to_string(), compact);
-            let keys = keys.unwrap_or(0);
-            let h = (tallest * keys as f32 / most as f32).max(3.);
-            let color = match (keys, is_today) {
-                (0, _) => RULE,
-                (_, true) => PINK,
-                (_, false) => LILAC,
-            };
-            let bar = Area::new(middle - 11., BARS_BASE - h, 22., h);
-            self.canvas.round_rect(bar, 5., color);
-            let above = (middle, bar.y - 14.);
-            self.canvas
-                .text_centered(&count, above, regular(10.5, MUTED));
-            let style = if is_today {
+        let bars_top = top + 27.;
+        for (i, day) in days.iter().enumerate() {
+            let column = Area::new(
+                LEFT + i as f32 * w + 1.,
+                bars_top - 5.,
+                w - 2.,
+                BARS_BASE + 21. - bars_top,
+            );
+            if self.hit(column, HitTarget::WeekDay(i)) {
+                self.canvas.round_rect(column, 8., TILE);
+            }
+            let style = if i == shown {
                 bold(11.5, WHITE)
             } else {
                 regular(11.5, MUTED)
             };
-            self.canvas
-                .text_centered(label, (middle, BARS_BASE + 4.), style);
+            let below = (column.x + column.w * 0.5, BARS_BASE + 2.);
+            self.canvas.text_centered(&weekday(&day.date), below, style);
         }
+        let (across, down) = ((LEFT, WIDTH), (bars_top, BARS_BASE));
+        draw_bars(&mut self.canvas, &days, series, across, down);
     }
 }

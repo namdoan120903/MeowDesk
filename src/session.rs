@@ -29,8 +29,8 @@ use crate::{sfx, tray_menu::TrayCommand};
 
 /// The size of a cat window at the smallest size setting, in logical pixels.
 const CAT_SIZE: (f32, f32) = (148., 84.);
-/// How far one notch of the mouse wheel scrolls the panel.
-pub const SCROLL_STEP: f32 = 36.;
+/// How far one notch of the mouse wheel scrolls the panel: one row of gear.
+pub const SCROLL_STEP: f32 = 92.;
 /// The click that closes the panel must not open it again.
 pub const REOPEN_DELAY_MS: u64 = 180;
 /// How long a break reminder stays.
@@ -420,13 +420,30 @@ impl Session {
         let next = self.settings();
         let louder = prev.volume != next.volume;
         let typing = next.heard_typing();
-        if typing != TypingSound::Off && (louder || typing != prev.heard_typing()) {
-            sfx::key(typing, next.volume);
-        } else if next.hears_cats() && (louder || !prev.hears_cats()) {
-            let now = self.now_ms();
-            if !self.meows.is_busy(now) {
-                self.meow_now(cat, now);
-            }
+        if louder {
+            self.hear_sounds(cat);
+        } else if typing != prev.heard_typing() {
+            sfx::typing_sample(typing, next.volume);
+        } else if next.hears_cats() && !prev.hears_cats() {
+            self.preview_meow(cat);
+        }
+    }
+
+    /// Plays the typing sound, or a meow when typing is silent.
+    fn hear_sounds(&mut self, cat: &str) {
+        let settings = self.settings();
+        let typing = settings.heard_typing();
+        if typing != TypingSound::Off {
+            sfx::typing_sample(typing, settings.volume);
+        } else if settings.hears_cats() {
+            self.preview_meow(cat);
+        }
+    }
+
+    fn preview_meow(&mut self, cat: &str) {
+        let now = self.now_ms();
+        if !self.meows.is_busy(now) {
+            self.meow_now(cat, now);
         }
     }
 
@@ -490,12 +507,19 @@ impl Session {
                         pet.motion.feed(now);
                     }
                 }
-                panel.hide();
+                // The panel opens beside the cats, so the falling fish can be seen.
+                panel.repaint(&self.engine);
             }
             PanelAction::AlignCats => self.align(pets, near),
             PanelAction::ShareWeek => {
                 if let Some(path) = panel.ui_mut().save_week_image(&self.engine.snapshot()) {
                     platform::reveal_file(&path);
+                }
+                panel.repaint(&self.engine);
+            }
+            PanelAction::HearSounds => {
+                if let Some(cat) = pets.get(lead(pets)) {
+                    self.hear_sounds(&cat.state().id);
                 }
                 panel.repaint(&self.engine);
             }

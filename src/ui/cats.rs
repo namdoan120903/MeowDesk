@@ -47,21 +47,28 @@ impl UiPanel {
             }
         }
         self.canvas.set_clip(None);
+        self.scroll_mark(VIEW.y + 2., VIEW.y + VIEW.h - 2.);
         self.render_cats_footer(snap, active.len());
     }
 
     fn render_cats_footer(&mut self, snap: &EngineSnapshot, count: usize) {
         let row = Area::new(16., 368., 80., 34.);
-        let note = format!("{count} of {MAX_CATS} cats");
-        self.canvas.text_left(&note, row, regular(12.5, MUTED));
-        if count > 1 {
-            let area = Area::new(98., 371., 58., 28.);
+        let style = regular(12.5, MUTED);
+        if self.desk_is_full {
+            let text = "Desk is full. Take a cat off first.";
+            self.canvas.text_left(text, row, bold(11.5, PINK));
+        } else {
+            let note = format!("{count} of {MAX_CATS} on desk");
+            self.canvas.text_left(&note, row, style);
+        }
+        if count > 1 && !self.desk_is_full {
+            let area = Area::new(118., 371., 58., 28.);
             self.button(area, 10., [CHIP_ACTIVE, RULE], HitTarget::AlignCats);
             self.canvas.label("Align", area, bold(12., PINK));
         }
 
         let label = Area { x: 206., ..row };
-        self.canvas.text_left("Size", label, regular(12.5, MUTED));
+        self.canvas.text_left("Size", label, style);
         let sizes = SIZES.map(|(scale, label)| {
             let selected = (snap.settings.scale - scale).abs() < 0.08;
             (label, selected, HitTarget::Scale(scale))
@@ -78,9 +85,11 @@ impl UiPanel {
                 return PanelAction::None;
             }
             active.remove(i);
+        } else if active.len() >= MAX_CATS {
+            // The user chooses which one leaves.
+            self.desk_is_full = true;
+            return PanelAction::None;
         } else {
-            // A new cat takes the last place on a full desk.
-            active.truncate(MAX_CATS - 1);
             active.push(cat.clone());
             self.editing_cat = Some(cat);
         }

@@ -642,6 +642,10 @@ impl App {
                     panel.repaint(engine);
                 }
             }
+            WM_LBUTTONDOWN => {
+                let (x, y) = panel.local(msg.lParam);
+                panel.ui.on_press(x, y);
+            }
             WM_LBUTTONUP => {
                 let (x, y) = panel.local(msg.lParam);
                 let action = panel.ui.on_click(x, y, &engine.snapshot());
@@ -653,9 +657,7 @@ impl App {
             }
             WM_MOUSEWHEEL => {
                 let steps = f32::from((msg.wParam >> 16) as i16) / 120.;
-                if panel.ui.on_scroll(steps * SCROLL_STEP) {
-                    panel.repaint(engine);
-                }
+                panel.ui.on_scroll(steps * SCROLL_STEP);
             }
             WM_KEYDOWN => {
                 if msg.wParam == usize::from(VK_ESCAPE) {
@@ -831,8 +833,16 @@ impl App {
         } else {
             f32::INFINITY
         };
+        let scrolling = self
+            .panel
+            .as_mut()
+            .is_some_and(|p| p.visible && p.ui.glide(dt));
+        if let Some(panel) = self.panel.as_mut().filter(|_| scrolling) {
+            panel.repaint(&self.session.engine);
+        }
         let held = self.held();
         match self.session.step(&mut self.pets, dt, held) {
+            _ if scrolling => self.wait_for_refresh(true, frame),
             // Dragging follows the cursor at the full refresh rate.
             Activity::Animating => self.wait_for_refresh(held.any(), frame),
             Activity::Ambient => self.wait_for_input(50),
