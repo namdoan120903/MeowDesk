@@ -5,7 +5,7 @@ use std::mem::size_of;
 use windows_sys::Win32::Media::Audio::{
     waveOutClose, waveOutOpen, waveOutPrepareHeader, waveOutReset, waveOutUnprepareHeader,
     waveOutWrite, CALLBACK_NULL, HWAVEOUT, WAVEFORMATEX, WAVEHDR, WAVERR_STILLPLAYING,
-    WAVE_FORMAT_PCM, WAVE_MAPPER,
+    WAVE_FORMAT_PCM, WAVE_MAPPER, WHDR_BEGINLOOP, WHDR_ENDLOOP,
 };
 
 use super::RATE;
@@ -63,7 +63,16 @@ impl Voice {
     }
 
     /// Starts a sound. The voice must be idle. Returns false when the device does not work.
-    pub fn play(&mut self, mut samples: Vec<i16>) -> bool {
+    pub fn play(&mut self, samples: Vec<i16>) -> bool {
+        self.repeat(samples, 1)
+    }
+
+    /// Like `play`, with nothing to hear.
+    pub fn play_silence(&mut self, seconds: u32) -> bool {
+        self.repeat(vec![0; RATE as usize], seconds)
+    }
+
+    fn repeat(&mut self, mut samples: Vec<i16>, times: u32) -> bool {
         if self.broken {
             return false;
         }
@@ -76,6 +85,8 @@ impl Voice {
             if waveOutPrepareHeader(self.device, &mut *header, HEADER_SIZE) != 0 {
                 return false;
             }
+            header.dwFlags |= WHDR_BEGINLOOP | WHDR_ENDLOOP;
+            header.dwLoops = times;
             let started = waveOutWrite(self.device, &mut *header, HEADER_SIZE) == 0;
             self.playing = Some(Playing {
                 header,

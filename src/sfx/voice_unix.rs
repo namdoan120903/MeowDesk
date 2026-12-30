@@ -55,7 +55,17 @@ impl Voice {
 
     /// Starts a sound. The voice must be idle. Returns false when nothing can play it.
     pub fn play(&mut self, samples: Vec<i16>) -> bool {
-        if std::fs::write(&self.file, wav(&samples)).is_err() {
+        self.play_at(RATE, &samples)
+    }
+
+    /// Like `play`, with nothing to hear. A low rate keeps the file small.
+    pub fn play_silence(&mut self, seconds: u32) -> bool {
+        const LOW_RATE: u32 = 8_000;
+        self.play_at(LOW_RATE, &vec![0; (LOW_RATE * seconds) as usize])
+    }
+
+    fn play_at(&mut self, rate: u32, samples: &[i16]) -> bool {
+        if std::fs::write(&self.file, wav(rate, samples)).is_err() {
             return false;
         }
         self.player = PLAYERS.iter().find_map(|(program, args)| {
@@ -83,7 +93,7 @@ impl Drop for Voice {
     }
 }
 
-fn wav(samples: &[i16]) -> Vec<u8> {
+fn wav(rate: u32, samples: &[i16]) -> Vec<u8> {
     let size = samples.len() as u32 * 2;
     let mut data = Vec::with_capacity(super::WAV_HEADER + size as usize);
     data.extend(b"RIFF");
@@ -92,8 +102,8 @@ fn wav(samples: &[i16]) -> Vec<u8> {
     data.extend(16u32.to_le_bytes());
     data.extend(1u16.to_le_bytes());
     data.extend(1u16.to_le_bytes());
-    data.extend(RATE.to_le_bytes());
-    data.extend((RATE * 2).to_le_bytes());
+    data.extend(rate.to_le_bytes());
+    data.extend((rate * 2).to_le_bytes());
     data.extend(2u16.to_le_bytes());
     data.extend(16u16.to_le_bytes());
     data.extend(b"data");

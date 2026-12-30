@@ -1,7 +1,8 @@
 //! Sounds: meows and typing.
 //!
 //! Playing never blocks the caller. A thread owns the voices, so sounds can overlap, and
-//! closes them when it has been quiet for a while.
+//! closes them when it has been quiet for a while. Silence plays a little longer, because wireless
+//! headphones fall asleep without it and then swallow the next key.
 
 #[cfg_attr(windows, path = "voice_windows.rs")]
 #[cfg_attr(not(windows), path = "voice_unix.rs")]
@@ -13,7 +14,7 @@ use std::{
         mpsc::{self, RecvTimeoutError, SyncSender, TrySendError},
         OnceLock,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use meodesk::domain::types::{TypingSound, Volume};
@@ -23,6 +24,9 @@ const RATE: u32 = 44_100;
 const WAV_HEADER: usize = 44;
 const MAX_VOICES: usize = 8;
 const CLOSE_AFTER: Duration = Duration::from_secs(5);
+/// How long silence keeps the headphones awake. While it plays, the computer may not go to sleep
+/// by itself, so it has to end.
+const SILENCE: Duration = Duration::from_secs(5 * 60);
 
 /// When each key of the sample of a keyboard goes down, in milliseconds: two short words, with
 /// the uneven rhythm of a hand.
@@ -220,14 +224,21 @@ fn send(request: Request) {
 fn run_player(requests: &mpsc::Receiver<Request>) {
     let mut voices: Vec<Voice> = Vec::new();
     let mut sample: Option<Voice> = None;
+    let mut silence: Option<Silence> = None;
     loop {
-        let next = if voices.is_empty() && sample.is_none() {
+        let next = if voices.is_empty() && sample.is_none() && silence.is_none() {
             requests.recv().map_err(|_| RecvTimeoutError::Disconnected)
         } else {
             requests.recv_timeout(CLOSE_AFTER)
         };
         match next {
-            Ok(Request::Play(sound)) => start(&mut voices, sound),
+            Ok(Request::Play(sound)) => {
+                start(&mut voices, sound);
+                // After the sound, so that it never comes late.
+                if silence.as_mut().is_none_or(Silence::is_ending) {
+                    silence = Silence::start();
+                }
+            }
             Ok(Request::Sample(sound)) => {
                 // Dropping a voice ends its sound.
                 drop(sample.take());
@@ -242,9 +253,32 @@ fn run_player(requests: &mpsc::Receiver<Request>) {
                 if sample.as_mut().is_some_and(Voice::is_idle) {
                     sample = None;
                 }
+                if silence.as_mut().is_some_and(|s| s.voice.is_idle()) {
+                    silence = None;
+                }
             }
             Err(RecvTimeoutError::Disconnected) => return,
         }
+    }
+}
+
+struct Silence {
+    voice: Voice,
+    since: Instant,
+}
+
+impl Silence {
+    fn start() -> Option<Self> {
+        let mut voice = Voice::open()?;
+        voice.play_silence(SILENCE.as_secs() as u32).then(|| Self {
+            voice,
+            since: Instant::now(),
+        })
+    }
+
+    /// Whether it is time for a new one. Not at every key, because starting one takes work.
+    fn is_ending(&mut self) -> bool {
+        self.since.elapsed() > SILENCE / 2 || self.voice.is_idle()
     }
 }
 
@@ -368,6 +402,18 @@ mod tests {
             let level = loudness(render(&samples(meow_of(&cat.id).unwrap()), MEOW_GAIN, 1.));
             assert!((0.07..0.13).contains(&level), "{}: {level}", cat.name);
         }
+    }
+
+    /// cargo test --bin meodesk -- --ignored silence
+    #[test]
+    #[ignore = "needs a sound device"]
+    fn silence_plays_for_its_time_and_then_ends() {
+        let mut voice = Voice::open().unwrap();
+        assert!(voice.play_silence(3));
+        std::thread::sleep(Duration::from_millis(2_300));
+        assert!(!voice.is_idle());
+        std::thread::sleep(Duration::from_millis(2_000));
+        assert!(voice.is_idle());
     }
 
     /// Plays everything: cargo test --bin meodesk -- --ignored listen

@@ -37,8 +37,10 @@ pub const REOPEN_DELAY_MS: u64 = 180;
 pub const NUDGE_TIME: Duration = Duration::from_secs(12);
 /// Space between cats that stand side by side.
 const CAT_GAP: i32 = 8;
-/// Closer keys than this are heard as one.
-const SOUND_GAP_MS: u64 = 25;
+/// Fast typing presses space almost together with the last letter, and both must be heard. More
+/// keys than this at once are a program or a whole hand, and would only be loud.
+const MAX_KEYS_AT_ONCE: u32 = 3;
+const AT_ONCE_MS: u64 = 25;
 /// One missed save is usually a virus scanner holding the file. Speak up when it persists.
 const FAILED_SAVES_BEFORE_WARNING: u32 = 3;
 
@@ -132,7 +134,7 @@ pub struct Session {
     hold_is_over: bool,
     pointer_moved: bool,
     last_right_click: u32,
-    last_sound_ms: u64,
+    key_burst: KeyBurst,
     meows: MeowTurns,
     last_tick_ms: u64,
     breaks: BreakTimer,
@@ -229,7 +231,7 @@ impl Session {
             hold_is_over: false,
             pointer_moved: false,
             last_right_click: 0,
-            last_sound_ms: 0,
+            key_burst: KeyBurst::default(),
             meows: MeowTurns::default(),
             last_tick_ms: 0,
             breaks: BreakTimer::new(SystemTime::now()),
@@ -618,9 +620,8 @@ impl Session {
         }
         for tap in self.taps.try_iter() {
             let key = matches!(tap, TapKind::LeftPaw | TapKind::RightPaw);
-            if sound && key && now.saturating_sub(self.last_sound_ms) >= SOUND_GAP_MS {
+            if sound && key && self.key_burst.is_heard(now) {
                 sfx::key(typing, volume);
-                self.last_sound_ms = now;
             }
             self.controls.event(tap, now);
         }
@@ -852,9 +853,39 @@ impl Session {
     }
 }
 
+/// Counts the keys that sound at about the same time.
+#[derive(Default)]
+struct KeyBurst {
+    since_ms: u64,
+    keys: u32,
+}
+
+impl KeyBurst {
+    fn is_heard(&mut self, now: u64) -> bool {
+        if now.saturating_sub(self.since_ms) >= AT_ONCE_MS {
+            *self = Self {
+                since_ms: now,
+                keys: 0,
+            };
+        }
+        self.keys += 1;
+        self.keys <= MAX_KEYS_AT_ONCE
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_right_after_a_letter_is_heard_but_a_flood_is_not() {
+        let mut burst = KeyBurst::default();
+        // The same frame can bring both keys.
+        assert!([1_000, 1_000, 1_120, 1_136].map(|at| burst.is_heard(at)) == [true; 4]);
+        let heard = (0..50).filter(|_| burst.is_heard(2_000)).count();
+        assert_eq!(heard, MAX_KEYS_AT_ONCE as usize);
+        assert!(burst.is_heard(2_000 + AT_ONCE_MS));
+    }
 
     struct FakePet(PetState);
 
