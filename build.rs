@@ -43,9 +43,32 @@ fn main() {
         }
     }
     entries.sort();
+    let out_dir = Path::new(&env::var("OUT_DIR").unwrap()).to_path_buf();
     fs::write(
-        Path::new(&env::var("OUT_DIR").unwrap()).join("assets.rs"),
+        out_dir.join("assets.rs"),
         format!("&[{}]", entries.join("\n")),
     )
     .unwrap();
+
+    // Auto-embed cat voice clips from `assets/sounds/meow/*.wav` so adding a new cat needs no
+    // hardcoded match arm in `src/sfx/mod.rs`. Sort by ID first so `binary_search_by_key` is
+    // guaranteed to match regardless of ID characters.
+    let mut meow_ids = Vec::new();
+    for f in fs::read_dir("assets/sounds/meow").unwrap() {
+        let p = f.unwrap().path();
+        if p.extension().and_then(|x| x.to_str()) != Some("wav") {
+            continue;
+        }
+        meow_ids.push(p.file_stem().unwrap().to_string_lossy().into_owned());
+    }
+    meow_ids.sort();
+    let meows: Vec<String> = meow_ids
+        .into_iter()
+        .map(|id| {
+            format!(
+                r#"("{id}",include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),"/assets/sounds/meow/{id}.wav")).as_slice()),"#
+            )
+        })
+        .collect();
+    fs::write(out_dir.join("meows.rs"), format!("&[{}]", meows.join("\n"))).unwrap();
 }

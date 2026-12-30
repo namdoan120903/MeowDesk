@@ -8,7 +8,10 @@ use super::{
 use crate::domain::types::{EngineSnapshot, SmartFocusConsent, UserSettings};
 
 const TOP: f32 = 93.;
+const BOTTOM: f32 = 402.;
 const ROW: f32 = 39.;
+const FOOTER: f32 = 36.;
+const VIEW: Area = Area::new(12., TOP, 338., BOTTOM - TOP);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Switch {
@@ -78,8 +81,18 @@ impl Switch {
 
 impl UiPanel {
     pub(super) fn render_settings(&mut self, snap: &EngineSnapshot) {
+        let total = Switch::ALL.len() as f32 * ROW + FOOTER;
+        self.max_scroll = (total - VIEW.h).max(0.);
+        self.scroll = self.scroll.clamp(0., self.max_scroll);
+        self.scroll_to = self.scroll_to.clamp(0., self.max_scroll);
+
+        self.canvas.set_clip(Some(VIEW));
         for (i, switch) in Switch::ALL.into_iter().enumerate() {
-            let y = TOP + i as f32 * ROW;
+            let y = TOP + i as f32 * ROW - self.scroll;
+            let row = Area::new(LEFT, y, WIDTH, ROW);
+            if row.intersect(VIEW).is_none() {
+                continue;
+            }
             if i > 0 {
                 self.canvas.rect(Area::new(LEFT, y, WIDTH, 1.), RULE);
             }
@@ -87,15 +100,19 @@ impl UiPanel {
             self.switch_row(y, switch.texts(), on, HitTarget::Switch(switch));
         }
 
-        let y = TOP + Switch::ALL.len() as f32 * ROW;
-        self.canvas.rect(Area::new(LEFT, y, WIDTH, 1.), RULE);
-        let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
-        let line = Area::new(20., y + 6., 130., 28.);
-        self.canvas.text_left(version, line, regular(12., MUTED));
-        let button = Area::new(202., y + 6., 138., 28.);
-        self.button(button, 14., [TILE, TILE_HOVER], HitTarget::ShowUpdates);
-        self.canvas
-            .label("Check for updates", button, bold(12.5, WHITE));
+        let y = TOP + Switch::ALL.len() as f32 * ROW - self.scroll;
+        if Area::new(LEFT, y, WIDTH, FOOTER).intersect(VIEW).is_some() {
+            self.canvas.rect(Area::new(LEFT, y, WIDTH, 1.), RULE);
+            let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
+            let line = Area::new(20., y + 6., 130., 28.);
+            self.canvas.text_left(version, line, regular(12., MUTED));
+            let button = Area::new(202., y + 6., 138., 28.);
+            self.button(button, 14., [TILE, TILE_HOVER], HitTarget::ShowUpdates);
+            self.canvas
+                .label("Check for updates", button, bold(12.5, WHITE));
+        }
+        self.canvas.set_clip(None);
+        self.scroll_mark(TOP, BOTTOM);
     }
 
     pub(super) fn switch_row(

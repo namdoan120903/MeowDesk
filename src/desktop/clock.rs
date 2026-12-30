@@ -37,10 +37,10 @@ impl Clock {
         self.due
     }
 
-    /// Whether a frame that is due then may start now. On macOS the refreshes of the display say
-    /// when, and the closest one counts.
+    /// Whether a frame that is due then may start now. On macOS and Linux the refreshes of the
+    /// display say when, and the closest one counts.
     pub fn is_time(&self, now: Instant, due: Instant) -> bool {
-        let early = if cfg!(target_os = "macos") {
+        let early = if cfg!(any(target_os = "macos", target_os = "linux")) {
             self.refresh / 2
         } else {
             Duration::ZERO
@@ -149,21 +149,64 @@ impl Drop for Refreshes {
 
 /// Ends the wait of the event loop. On Linux `tao` sleeps until the next event, whatever time
 /// it was asked to wake up at, so without this the cats would only move together with the mouse.
+/// When animating, attaches a `GdkFrameClock` tick callback so frames align with compositor VSync.
 #[cfg(target_os = "linux")]
 #[derive(Default)]
-pub struct Alarm(Option<gtk::glib::SourceId>);
+pub struct Alarm {
+    timer: Option<gtk::glib::SourceId>,
+    scheduled_at: Option<Instant>,
+    vsync: Option<gtk::TickCallbackId>,
+    vsync_area: Option<gtk::glib::WeakRef<gtk::DrawingArea>>,
+}
 
 #[cfg(target_os = "linux")]
 impl Alarm {
-    pub fn set(&mut self, at: Instant) {
-        if let Some(old) = self.0.take() {
+    /// Drives the loop with `GdkFrameClock` VSync while animating, or falls back to a one-shot
+    /// GLib timer when ambient/resting so idle CPU stays near zero.
+    pub fn schedule(&mut self, at: Instant, area: Option<&gtk::DrawingArea>, use_vsync: bool) {
+        use gtk::prelude::{ObjectExt, WidgetExt, WidgetExtManual};
+        if use_vsync {
+            if let Some(area) = area.filter(|a| a.is_mapped()) {
+                if let Some(old) = self.timer.take() {
+                    old.remove();
+                }
+                self.scheduled_at = None;
+                let same_area = self
+                    .vsync_area
+                    .as_ref()
+                    .and_then(gtk::glib::WeakRef::upgrade)
+                    .is_some_and(|current| &current == area);
+                if self.vsync.is_some() && !same_area {
+                    self.stop_vsync();
+                }
+                if self.vsync.is_none() {
+                    self.vsync =
+                        Some(area.add_tick_callback(|_, _| gtk::glib::ControlFlow::Continue));
+                    self.vsync_area = Some(area.downgrade());
+                }
+                return;
+            }
+        }
+        self.stop_vsync();
+        if self.timer.is_some() && self.scheduled_at == Some(at) {
+            return;
+        }
+        if let Some(old) = self.timer.take() {
             old.remove();
         }
         let wait = at.saturating_duration_since(Instant::now());
         // It repeats, so the loop also wakes up when the first ring came a little early.
         let wait = Duration::from_millis(wait.as_micros().div_ceil(1_000).max(1) as u64);
         let ring = || gtk::glib::ControlFlow::Continue;
-        self.0 = Some(gtk::glib::timeout_add_local(wait, ring));
+        self.timer = Some(gtk::glib::timeout_add_local(wait, ring));
+        self.scheduled_at = Some(at);
+    }
+
+    pub fn stop_vsync(&mut self) {
+        if let Some(id) = self.vsync.take() {
+            id.remove();
+        }
+        self.vsync_area = None;
     }
 }
 

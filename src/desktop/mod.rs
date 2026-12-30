@@ -18,9 +18,11 @@ use meodesk::{
         PANEL_LOGICAL_H, PANEL_LOGICAL_W,
     },
 };
+#[cfg(not(target_os = "linux"))]
+use tao::event::MouseScrollDelta;
 use tao::{
     dpi::{LogicalPosition, LogicalSize},
-    event::{ElementState, Event, MouseButton, MouseScrollDelta, StartCause, WindowEvent},
+    event::{ElementState, Event, MouseButton, StartCause, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
     keyboard::KeyCode,
     window::{CursorIcon, Window, WindowBuilder},
@@ -143,16 +145,8 @@ impl PetWindow for Pet {
         let id = &self.state.id;
         self.art
             .draw(id, &settings.outfit(id), pose, settings.desk_skin);
-        if alpha == u8::MAX {
-            self.surface.present(&self.window, &self.art.pixels);
-        } else {
-            // Premultiplied pixels fade by scaling every channel.
-            let mut picture = self.art.pixels.clone();
-            for v in picture.data_mut() {
-                *v = (u16::from(*v) * u16::from(alpha) / 255) as u8;
-            }
-            self.surface.present(&self.window, &picture);
-        }
+        self.surface
+            .present_with_alpha(&self.window, &self.art.pixels, alpha);
         if !self.painted {
             self.painted = true;
             self.set_visible(true);
@@ -174,6 +168,9 @@ struct Panel {
     /// When something else took the focus, after the panel had it for a while.
     #[cfg(target_os = "linux")]
     unfocused_since: Option<Instant>,
+    /// Accumulated scroll lines from GTK3 (`Up`/`Down`/`Smooth`), bypassing `tao`'s 0.0 wheel bug.
+    #[cfg(target_os = "linux")]
+    scroll_lines: std::rc::Rc<std::cell::Cell<f32>>,
     cursor: (f32, f32),
     /// Gets the focus back when the panel closes.
     #[cfg(target_os = "macos")]
@@ -185,9 +182,12 @@ impl Panel {
         let size = (PANEL_LOGICAL_W as i32, PANEL_LOGICAL_H as i32);
         let window = build_window(target, "MeowDesk · Settings", size, (0, 0), true)?;
         #[cfg(target_os = "linux")]
-        NativeSurface::focus_when_shown(&window);
+        let scroll_lines = {
+            NativeSurface::focus_when_shown(&window);
+            NativeSurface::watch_scroll(&window)
+        };
         Ok(Self {
-            surface: NativeSurface::attach(&window, size),
+            surface: NativeSurface::attach(&window, size, false),
             ui: UiPanel::new(window.scale_factor() as f32),
             window,
             pos: (0, 0),
@@ -198,6 +198,8 @@ impl Panel {
             focused_since: None,
             #[cfg(target_os = "linux")]
             unfocused_since: None,
+            #[cfg(target_os = "linux")]
+            scroll_lines,
             cursor: (0., 0.),
             #[cfg(target_os = "macos")]
             before: None,
@@ -258,6 +260,8 @@ impl PanelWindow for Panel {
         if self.visible {
             self.visible = false;
             self.hidden_since = Instant::now();
+            #[cfg(target_os = "linux")]
+            self.scroll_lines.set(0.0);
             self.ui.on_pointer_leave();
             self.window.set_visible(false);
             #[cfg(target_os = "macos")]
@@ -289,7 +293,7 @@ impl Nudge {
         let pos = layout::nudge_origin(cat.rect(), area, size.0, size.1);
         let window = build_window(target, "MeowDesk · Break", size, pos, false)?;
         window.set_cursor_icon(CursorIcon::Hand);
-        let mut surface = NativeSurface::attach(&window, size);
+        let mut surface = NativeSurface::attach(&window, size, true);
         surface.present(&window, &render_break_nudge(window.scale_factor() as f32));
         window.set_visible(true);
         window.set_outer_position(LogicalPosition::new(pos.0, pos.1));
@@ -358,6 +362,49 @@ impl Grip {
     }
 }
 
+/// Watches GTK screen signals on Linux so `tick()` only queries XRandR monitors when a display
+/// is actually plugged in, unplugged, or resized.
+#[cfg(target_os = "linux")]
+struct DisplayWatch {
+    dirty: std::rc::Rc<std::cell::Cell<bool>>,
+    signals: Option<(
+        gtk::gdk::Screen,
+        gtk::glib::SignalHandlerId,
+        gtk::glib::SignalHandlerId,
+    )>,
+}
+
+#[cfg(target_os = "linux")]
+impl DisplayWatch {
+    fn new() -> Self {
+        let dirty = std::rc::Rc::new(std::cell::Cell::new(false));
+        let signals = gtk::gdk::Screen::default().map(|screen| {
+            let d1 = dirty.clone();
+            let s1 = screen.connect_monitors_changed(move |_| d1.set(true));
+            let d2 = dirty.clone();
+            let s2 = screen.connect_size_changed(move |_| d2.set(true));
+            (screen, s1, s2)
+        });
+        Self { dirty, signals }
+    }
+
+    fn take_dirty(&self) -> bool {
+        // If no GDK screen was available at startup, fall back to checking as before.
+        self.signals.is_none() || self.dirty.replace(false)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for DisplayWatch {
+    fn drop(&mut self) {
+        use gtk::prelude::ObjectExt;
+        if let Some((screen, s1, s2)) = self.signals.take() {
+            screen.disconnect(s1);
+            screen.disconnect(s2);
+        }
+    }
+}
+
 struct App {
     session: Session,
     pets: Vec<Pet>,
@@ -371,12 +418,17 @@ struct App {
     reopen_after_ms: u64,
     animations: bool,
     displays: Displays,
+    #[cfg(target_os = "linux")]
+    display_watch: DisplayWatch,
     clock: Clock,
     last_frame: Option<Instant>,
     /// The next frame starts then, however many events come before.
     due: Option<Instant>,
     #[cfg(target_os = "linux")]
     alarm: clock::Alarm,
+    /// Whether the current frame needs smooth VSync pacing.
+    #[cfg(target_os = "linux")]
+    vsync: bool,
     /// How many clicks there were until the last frame.
     #[cfg(target_os = "linux")]
     presses: u32,
@@ -412,11 +464,15 @@ pub fn run() -> io::Result<()> {
         reopen_after_ms: 0,
         animations: platform::animations_enabled(),
         displays: displays(&event_loop),
+        #[cfg(target_os = "linux")]
+        display_watch: DisplayWatch::new(),
         clock: Clock::new(refresh_rate(&event_loop)),
         last_frame: None,
         due: None,
         #[cfg(target_os = "linux")]
         alarm: clock::Alarm::default(),
+        #[cfg(target_os = "linux")]
+        vsync: false,
         #[cfg(target_os = "linux")]
         presses: 0,
         #[cfg(target_os = "macos")]
@@ -473,7 +529,23 @@ impl App {
                 self.update(target);
                 let due = self.due.unwrap_or_else(Instant::now);
                 #[cfg(target_os = "linux")]
-                self.alarm.set(due);
+                {
+                    let area = (!self.session.hidden)
+                        .then(|| {
+                            self.pets
+                                .iter()
+                                .find(|p| p.painted && !p.state.away)
+                                .map(|p| p.surface.drawing_area())
+                        })
+                        .flatten()
+                        .or_else(|| {
+                            self.panel
+                                .as_ref()
+                                .filter(|p| p.visible)
+                                .map(|p| p.surface.drawing_area())
+                        });
+                    self.alarm.schedule(due, area, self.vsync);
+                }
                 #[cfg(target_os = "macos")]
                 self.refreshes.run(self.last_frame.is_some());
                 *flow = ControlFlow::WaitUntil(due);
@@ -489,8 +561,33 @@ impl App {
     /// One round of the main loop, after all events were handled.
     fn update(&mut self, target: &Target) {
         let now = Instant::now();
-        // A moving mouse sends events much faster than anyone can see frames.
-        if self.last_frame.is_some() && self.due.is_some_and(|due| !self.clock.is_time(now, due)) {
+        #[cfg(target_os = "linux")]
+        let panel_scrolled = self
+            .panel
+            .as_mut()
+            .filter(|p| p.visible)
+            .is_some_and(|panel| {
+                let lines = panel.scroll_lines.replace(0.0);
+                if lines != 0.0 {
+                    panel.ui.on_scroll(lines * SCROLL_STEP);
+                    true
+                } else {
+                    false
+                }
+            });
+        #[cfg(not(target_os = "linux"))]
+        let panel_scrolled = false;
+        // A moving mouse sends events much faster than anyone can see frames. When resting or
+        // ambient on Linux, fresh input wakes the loop immediately so key sounds and paws react
+        // without waiting for the rest of the sleep interval.
+        #[cfg(target_os = "linux")]
+        let wake_now = panel_scrolled || (self.session.input.take_input_pending() && !self.vsync);
+        #[cfg(not(target_os = "linux"))]
+        let wake_now = panel_scrolled;
+        if self.last_frame.is_some()
+            && !wake_now
+            && self.due.is_some_and(|due| !self.clock.is_time(now, due))
+        {
             return;
         }
         if self.session.rebuild {
@@ -570,6 +667,8 @@ impl App {
 
     fn create_pets(&mut self, target: &Target) {
         self.session.rebuild = false;
+        #[cfg(target_os = "linux")]
+        self.alarm.stop_vsync();
         self.pets.clear();
         self.drag = None;
         self.fish = None;
@@ -584,7 +683,7 @@ impl App {
             let rect = Rect::new(pos.0, pos.1, pos.0 + size.0, pos.1 + size.1);
             let pet = Pet {
                 state: self.session.new_pet_state(i, id, rect),
-                surface: NativeSurface::attach(&window, size),
+                surface: NativeSurface::attach(&window, size, true),
                 art: Painter::new(device(size.0, scale), device(size.1, scale)),
                 window,
                 pos,
@@ -704,6 +803,8 @@ impl App {
                 self.session
                     .apply(action, &mut self.pets, panel, platform::work_area_near);
             }
+            // On Linux, `Panel::scroll_lines` handles GTK3 scroll directly (`Up`/`Down`/`Smooth`).
+            #[cfg(not(target_os = "linux"))]
             WindowEvent::MouseWheel { delta, .. } => {
                 let distance = match delta {
                     MouseScrollDelta::LineDelta(_, lines) => lines * SCROLL_STEP,
@@ -848,16 +949,22 @@ impl App {
             self.panel = None;
         }
         self.animations = platform::animations_enabled();
-        let displays = displays(target);
-        if displays != self.displays {
-            self.displays = displays;
-            self.clock = Clock::new(refresh_rate(target));
-            #[cfg(target_os = "macos")]
-            {
-                self.refreshes = clock::Refreshes::new();
+        #[cfg(target_os = "linux")]
+        let check_displays = self.display_watch.take_dirty();
+        #[cfg(not(target_os = "linux"))]
+        let check_displays = true;
+        if check_displays {
+            let displays = displays(target);
+            if displays != self.displays {
+                self.displays = displays;
+                self.clock = Clock::new(refresh_rate(target));
+                #[cfg(target_os = "macos")]
+                {
+                    self.refreshes = clock::Refreshes::new();
+                }
+                // A monitor may be gone, and with it the place of a cat.
+                self.session.rebuild = true;
             }
-            // A monitor may be gone, and with it the place of a cat.
-            self.session.rebuild = true;
         }
     }
 
@@ -885,7 +992,12 @@ impl App {
             panel.repaint(&self.session.engine);
         }
         let held = self.held();
-        let due = match self.session.step(&mut self.pets, dt, held) {
+        let activity = self.session.step(&mut self.pets, dt, held);
+        #[cfg(target_os = "linux")]
+        {
+            self.vsync = scrolling || matches!(activity, Activity::Animating);
+        }
+        let due = match activity {
             _ if scrolling => self.clock.next(now, true),
             // Dragging follows the cursor at the full refresh rate.
             Activity::Animating => self.clock.next(now, held.any()),

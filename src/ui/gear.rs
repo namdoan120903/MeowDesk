@@ -39,18 +39,11 @@ struct Choice {
     target: HitTarget,
 }
 
-/// Where the cat goes on a card. It is larger where the difference is small.
-/// Hats need the room above it, and things on the desk the room beside it.
-fn portrait(slot: Option<GearSlot>, card: Area) -> Area {
-    match slot {
-        Some(GearSlot::Hat | GearSlot::Prop) | None => {
-            Area::new(card.x + 9., card.y + 8., 88., 49.)
-        }
-        Some(GearSlot::Glasses | GearSlot::Collar) => {
-            let (w, h) = (104., 58.);
-            Area::new(card.x + card.w * 0.5 - 0.5 * w, card.y + 58. - h, w, h)
-        }
-    }
+/// Where the cat goes on a card, matching the `96 x 54` portrait size of the Cats tab so every
+/// Gear tab feels uniform while keeping room for tall hats and desk props.
+fn portrait(card: Area) -> Area {
+    let (w, h) = (96., 54.);
+    Area::new(card.x + (card.w - w) * 0.5, card.y + 4., w, h)
 }
 
 impl UiPanel {
@@ -203,7 +196,7 @@ impl UiPanel {
                     // A paw would cover half of the collar.
                     on_mouse: self.gear_slot == Some(GearSlot::Collar),
                 };
-                self.canvas.cat(picture, portrait(self.gear_slot, area));
+                self.canvas.cat(picture, portrait(area));
             }
             self.canvas.set_clip(Some(view));
 

@@ -18,6 +18,12 @@ mod macos;
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod linux_autostart;
+#[cfg(target_os = "linux")]
+mod linux_focus;
+#[cfg(target_os = "linux")]
+mod linux_input;
 
 #[cfg(target_os = "windows")]
 pub use {
@@ -38,10 +44,14 @@ pub use macos::{
 };
 
 #[cfg(target_os = "linux")]
-pub use linux::{
-    animations_enabled, asked_to_quit, hear_quit_signals, open_link, pictures_dir, prefer_x11,
-    query_primary_work_area, reveal_file, sample_foreground_app, set_auto_start, work_area_near,
-    FullscreenWatch, LinuxInputHook as PlatformInputHook,
+pub use {
+    linux::{
+        animations_enabled, asked_to_quit, hear_quit_signals, open_link, pictures_dir, prefer_x11,
+        query_primary_work_area, reveal_file, work_area_near,
+    },
+    linux_autostart::set_auto_start,
+    linux_focus::{sample_foreground_app, FullscreenWatch},
+    linux_input::LinuxInputHook as PlatformInputHook,
 };
 
 use std::{io, path::PathBuf};
