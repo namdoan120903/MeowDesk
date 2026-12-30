@@ -20,10 +20,10 @@ Free and open source · No account · No ads · Works offline
 ## 🐾 Every cat is somebody
 
 <p align="center">
-  <img src="docs/quirks.gif" alt="Mochi tilts its head, Ginger sleeps with its tongue out, Shadow plays cool when petted, Calico stalks the cursor, Oreo pokes the mouse, Brioche dozes off while typing, and Pudding melts when petted" width="760" />
+  <img src="docs/quirks.gif" alt="Mochi tilts its head, Ginger sleeps with its tongue out, Shadow plays cool when petted, Calico stalks the cursor, Oreo pokes the mouse, Brioche dozes off while typing, Pudding melts when petted, Latte types along with you, and Butler loves head pats" width="600" />
 </p>
 
-Seven of the nine cats have a habit of their own. Calico hunts your cursor, Brioche falls asleep in the middle of typing, and Shadow pretends not to enjoy being petted, but the tail gives it away.
+Calico hunts your cursor, Brioche falls asleep in the middle of typing, and Shadow pretends not to enjoy being petted, but the tail gives it away.
 
 <table>
 <tr>

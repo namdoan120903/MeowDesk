@@ -506,10 +506,11 @@ fn render_demo(bold: &Font, regular: &Font) {
     save_gif("docs/demo.gif", &frames, (FRAME / 10) as u16);
 }
 
-/// Plays the quirk of each cat side by side, with the input that brings it out.
+/// Plays the quirk of each cat side by side, with the input that brings it out. Latte and Butler
+/// have none, so they show what every cat does.
 fn render_quirks(bold: &Font, regular: &Font) {
     const CELL: (f32, f32) = (240., 190.);
-    const COLS: usize = 4;
+    const COLS: usize = 3;
     const STEP: u64 = 10;
     const FRAME: u64 = 50;
     const END: u64 = 9_000;
@@ -523,6 +524,8 @@ fn render_quirks(bold: &Font, regular: &Font) {
         ("polite_ollie", "pokes the mouse"),
         ("loaf_bread", "dozes off while typing"),
         ("scottish_fold", "melts when petted"),
+        ("siamese", "types along with you"),
+        ("tuxedo", "loves head pats"),
     ];
     let area = Area::new(0, 0, 1000, 600);
     let mut cast: Vec<_> = scripts
@@ -558,6 +561,7 @@ fn render_quirks(bold: &Font, regular: &Font) {
                 "loaf_bread" => t >= 2_000,
                 "popcat" => !(1_200..6_500).contains(&t),
                 "bongo_classic" | "polite_ollie" => t < 1_200,
+                "siamese" => (800..7_500).contains(&t),
                 _ => false,
             };
             if typing && t % 140 == 0 {
@@ -578,7 +582,7 @@ fn render_quirks(bold: &Font, regular: &Font) {
                 controls.pointer((x, 300), area, now);
             }
             controls.settle(now);
-            let petted = matches!(*cat, "smudge_table" | "scottish_fold");
+            let petted = matches!(*cat, "smudge_table" | "scottish_fold" | "tuxedo");
             let stroke = petted && (1_500..5_500).contains(&t);
             let hand = (0.5 + (t as f32 / 110.).sin() * 0.2, 0.4);
             if stroke {
