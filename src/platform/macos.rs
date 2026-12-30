@@ -254,9 +254,6 @@ fn paw_for_key(keycode: u32) -> Option<Paw> {
 struct HookShared {
     input: SharedInput,
     running: AtomicBool,
-    /// True while a `CGEventTap` is actively delivering cursor updates, so `cursor_pos()` avoids
-    /// per-frame `CGEventSource`/`CGEvent` allocations.
-    tap_active: AtomicBool,
     /// One-shot gate re-armed by `acknowledge()` so rapid typing does not flood `CFRunLoopWakeUp`.
     wake_armed: AtomicBool,
     /// Current `CFRunLoopRef` of the input thread, stopped immediately in `shutdown()`.
@@ -474,11 +471,9 @@ fn listen(
         if let Ok(mut guard) = shared.run_loop.lock() {
             *guard = Some(rl as usize);
         }
-        shared.tap_active.store(true, Ordering::Release);
         while !stop() {
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, poll_seconds, false);
         }
-        shared.tap_active.store(false, Ordering::Release);
         if let Ok(mut guard) = shared.run_loop.lock() {
             *guard = None;
         }
@@ -556,7 +551,6 @@ impl MacInputHook {
         let shared = Arc::new(HookShared {
             input: SharedInput::new(taps, current_cursor().unwrap_or_default()),
             running: AtomicBool::new(true),
-            tap_active: AtomicBool::new(false),
             wake_armed: AtomicBool::new(true),
             run_loop: Mutex::new(None),
         });
@@ -585,12 +579,9 @@ impl MacInputHook {
         unsafe { CGEventSourceFlagsState(0) & (1 << 18) != 0 }
     }
 
-    /// Reads the tap-updated cursor atomically when the tap is active; only queries CoreGraphics
-    /// directly while the tap is not running.
+    /// Asks the system, because events stop when the user takes the permission away, and the cats
+    /// would then neither follow the pointer nor be dragged.
     pub fn cursor_pos(&self) -> (i32, i32) {
-        if self.shared.tap_active.load(Ordering::Acquire) {
-            return self.shared.input.cursor();
-        }
         current_cursor().unwrap_or_else(|| self.shared.input.cursor())
     }
 

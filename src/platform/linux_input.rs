@@ -24,6 +24,9 @@ use crate::domain::types::InputDelta;
 /// Maximum wait in `poll()` on Wayland (to check device hotplug/lock state) or if `eventfd` fails.
 const WAYLAND_POLL_MS: c_int = 1_000;
 const FALLBACK_POLL_MS: c_int = 100;
+/// How long mouse movements may gather before they are read together. A gaming mouse sends up to
+/// 8000 a second, and each would wake this thread and ask the X server for the pointer.
+const MOVE_BATCH: Duration = Duration::from_millis(8);
 const EFD_NONBLOCK: c_int = 0o4000;
 const EFD_CLOEXEC: c_int = 0o2_000_000;
 
@@ -553,6 +556,9 @@ fn watch_input(shared: &HookShared) {
         }
         if discrete_input || evdev_activity {
             shared.notify_main_loop();
+        } else {
+            // Only the mouse moved. A key that comes now waits no longer than this.
+            thread::sleep(MOVE_BATCH);
         }
     }
 }

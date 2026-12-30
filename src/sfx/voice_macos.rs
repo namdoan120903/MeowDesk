@@ -9,6 +9,7 @@ use std::{
         Arc, Condvar, Mutex, OnceLock,
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use super::{
@@ -18,6 +19,9 @@ use super::{
 };
 
 const BUFFER_COUNT: usize = 3;
+/// A queue that plays asks for more sound about 86 times a second. One that did not ask for this
+/// long has stopped, for example because its headphones are gone.
+const STALLED_AFTER: Duration = Duration::from_secs(2);
 const K_AUDIO_FORMAT_LINEAR_PCM: u32 = u32::from_be_bytes(*b"lpcm");
 const K_LINEAR_PCM_FORMAT_FLAG_IS_FLOAT: u32 = 1 << 0;
 const K_LINEAR_PCM_FORMAT_FLAG_IS_PACKED: u32 = 1 << 3;
@@ -88,6 +92,9 @@ struct MacMixer {
     reaper_wake: Condvar,
     idle_chunks: AtomicU32,
     healthy: AtomicBool,
+    created: Instant,
+    /// When the queue last asked for sound, in milliseconds after `created`.
+    asked_at: AtomicU64,
 }
 
 impl MacMixer {
@@ -102,6 +109,8 @@ impl MacMixer {
             reaper_wake: Condvar::new(),
             idle_chunks: AtomicU32::new(0),
             healthy: AtomicBool::new(true),
+            created: Instant::now(),
+            asked_at: AtomicU64::new(0),
         });
         static STARTED: OnceLock<()> = OnceLock::new();
         STARTED.get_or_init(|| {
@@ -120,6 +129,7 @@ impl MacMixer {
         if !self.healthy.load(Ordering::Acquire) {
             return false;
         }
+        self.drop_stalled_queue();
         {
             let Ok(mut voices) = self.voices.lock() else {
                 return false;
@@ -143,6 +153,38 @@ impl MacMixer {
     fn stop(&self, id: u64) {
         if let Ok(mut voices) = self.voices.lock() {
             stop_voice(&mut voices, id);
+        }
+    }
+
+    fn note_asked(&self) {
+        let now = self.created.elapsed().as_millis() as u64;
+        self.asked_at.store(now, Ordering::Release);
+    }
+
+    /// Whether the queue stopped asking for sound. Only means something while there is a queue.
+    fn is_stalled(&self) -> bool {
+        let asked_at = Duration::from_millis(self.asked_at.load(Ordering::Acquire));
+        self.created.elapsed().saturating_sub(asked_at) > STALLED_AFTER
+    }
+
+    /// Lets the next sound open a new queue when this one has stopped. What it did not play is
+    /// too old to be heard now.
+    fn drop_stalled_queue(&self) {
+        let Ok(mut q) = self.queue.lock() else {
+            return;
+        };
+        if q.handle.is_none() || !self.is_stalled() {
+            return;
+        }
+        if let Some(raw) = q.handle.take() {
+            // SAFETY: the queue is owned by `self.queue`, and nothing uses it after this. Its
+            // callback never waits for that lock, so this cannot deadlock.
+            unsafe { AudioQueueDispose(raw as AudioQueueRef, 1) };
+        }
+        if let Ok(mut voices) = self.voices.lock() {
+            for v in voices.drain(..) {
+                v.active.store(false, Ordering::Release);
+            }
         }
     }
 
@@ -200,6 +242,7 @@ impl MacMixer {
                 }
             }
         }
+        self.note_asked();
         // SAFETY: `aq` has `BUFFER_COUNT` enqueued buffers and is ready to start.
         if unsafe { AudioQueueStart(aq, ptr::null()) } != 0 {
             // SAFETY: `aq` was created above and failed to start.
@@ -253,6 +296,7 @@ unsafe extern "C" fn audio_callback(
     }
     // SAFETY: `user_data` points to the `'static` `MacMixer` singleton.
     let mixer = &*(user_data as *const MacMixer);
+    mixer.note_asked();
     let mut mix = [0.0_f32; CHUNK_FRAMES];
     let has_work = mixer
         .voices
@@ -312,7 +356,10 @@ impl Voice {
 
     pub fn is_idle(&mut self) -> bool {
         match &mut self.0 {
-            Backend::CoreAudio { active, .. } => !active.load(Ordering::Acquire),
+            // A voice of a stopped queue never ends by itself, and would keep its place forever.
+            Backend::CoreAudio { mixer, active, .. } => {
+                !active.load(Ordering::Acquire) || mixer.is_stalled()
+            }
             Backend::Subprocess(v) => v.is_idle(),
         }
     }
