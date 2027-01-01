@@ -64,8 +64,13 @@ pub fn open_link(url: &str) {
 /// Opens the folder that holds a saved file.
 pub fn reveal_file(path: &std::path::Path) {
     if let Some(dir) = path.parent() {
-        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+        open_folder(dir);
     }
+}
+
+/// Opens a folder in the file manager of the user.
+pub fn open_folder(path: &std::path::Path) {
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
 }
 
 /// Device pixels per logical pixel. X11 uses one scale for all monitors.

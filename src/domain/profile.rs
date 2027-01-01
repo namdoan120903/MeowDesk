@@ -18,7 +18,7 @@ pub(super) fn normalize(profile: &mut ProfileState) {
             EquipMode::Pinned(id) => find_cat(id),
             EquipMode::SmartAutoMorph => None,
         };
-        active.push(pinned.map_or(DEFAULT_CAT_ID, |cat| &cat.id).to_string());
+        active.push(pinned.map_or_else(|| DEFAULT_CAT_ID.to_string(), |cat| cat.id));
     }
     let lead = active[0].clone();
     settings.scale = settings.scale.clamp(1., 1.5);
@@ -30,7 +30,8 @@ pub(super) fn normalize(profile: &mut ProfileState) {
         .entry(lead.clone())
         .or_insert(old_outfit);
 
-    for cat in cats() {
+    let all_cats = cats();
+    for cat in all_cats.iter() {
         let progress = profile.cat_progress.entry(cat.id.clone()).or_default();
         progress.update_level();
     }
@@ -45,7 +46,7 @@ pub(super) fn normalize(profile: &mut ProfileState) {
     }
 
     // Version 0.2 still reads these two.
-    profile.unlocked_memes = cats().iter().map(|cat| cat.id.clone()).collect();
+    profile.unlocked_memes = all_cats.iter().map(|cat| cat.id.clone()).collect();
     profile.equip_mode = EquipMode::Pinned(lead);
 }
 

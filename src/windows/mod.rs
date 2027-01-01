@@ -3,6 +3,7 @@
 mod layered;
 mod pacer;
 mod tray;
+mod widgets;
 
 use std::{
     cell::RefCell,
@@ -14,33 +15,26 @@ use std::{
 };
 
 use meodesk::{
-    art::{Painter, Pose},
-    domain::{engine::CompanionEngine, types::UserSettings},
-    platform::{layout, work_area_near, Rect},
-    ui::{render_break_nudge, PanelAction, UiPanel},
+    art::Painter,
+    platform::{work_area_near, Rect},
+    ui::PanelAction,
 };
-use resvg::tiny_skia::Pixmap;
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, LRESULT, WPARAM},
     UI::{
         Controls::WM_MOUSELEAVE,
-        HiDpi::{
-            GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext,
-            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-        },
+        HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
         Input::KeyboardAndMouse::{
             GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
             VK_ESCAPE,
         },
         WindowsAndMessaging::{
             DefWindowProcW, DispatchMessageW, MessageBoxW, MsgWaitForMultipleObjectsEx,
-            PeekMessageW, PostMessageW, PostQuitMessage, RegisterWindowMessageW,
-            SetForegroundWindow, SystemParametersInfoW, TranslateMessage, IDC_ARROW, IDC_HAND,
-            MB_ICONERROR, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
-            SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, WM_ACTIVATE, WM_APP,
-            WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_KEYDOWN, WM_LBUTTONDOWN,
-            WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE,
-            WS_EX_NOACTIVATE,
+            PeekMessageW, PostMessageW, PostQuitMessage, RegisterWindowMessageW, TranslateMessage,
+            IDC_ARROW, IDC_HAND, MB_ICONERROR, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT,
+            WM_ACTIVATE, WM_APP, WM_CLOSE, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION,
+            WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
+            WM_RBUTTONUP, WM_SETTINGCHANGE, WS_EX_NOACTIVATE,
         },
     },
 };
@@ -49,18 +43,21 @@ use self::{
     layered::{register_class, wide, LayeredWindow},
     pacer::{refresh_period, Pacer},
     tray::{MenuChoice, Tray, TRAY_MESSAGE},
+    widgets::{
+        animations_enabled, clamp_to_area, scaled_size, system_scale, window_scale, Nudge, Panel,
+        Pet,
+    },
 };
 use crate::{
     session::{
-        Activity, Held, PanelWindow, PetState, PetWindow, SaveHealth, Session, NUDGE_TIME,
-        REOPEN_DELAY_MS, SCROLL_STEP,
+        Activity, Held, PanelWindow, PetWindow, SaveHealth, Session, REOPEN_DELAY_MS, SCROLL_STEP,
     },
     tray_menu::SAVE_WARNING,
 };
 
 const PET_CLASS: &str = "MeoDeskNative";
-const PANEL_CLASS: &str = "MeoDeskPanel";
-const NUDGE_CLASS: &str = "MeoDeskNudge";
+pub(super) const PANEL_CLASS: &str = "MeoDeskPanel";
+pub(super) const NUDGE_CLASS: &str = "MeoDeskNudge";
 
 /// Posted to a cat window. The `wParam` is one of the `PET_*` values.
 const PET_EVENT: u32 = WM_APP + 2;
@@ -155,218 +152,6 @@ extern "system" fn nudge_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT 
         return 0;
     }
     default_proc(h, m, w, l)
-}
-
-fn system_scale() -> f32 {
-    // SAFETY: no preconditions.
-    let dpi = unsafe { GetDpiForSystem() };
-    dpi as f32 / 96.
-}
-
-fn window_scale(hwnd: HWND) -> f32 {
-    // SAFETY: returns 0 only for an invalid handle.
-    let dpi = unsafe { GetDpiForWindow(hwnd) };
-    if dpi > 0 {
-        dpi as f32 / 96.
-    } else {
-        system_scale()
-    }
-}
-
-fn scaled_size((w, h): (i32, i32), scale: f32) -> (u32, u32) {
-    (
-        (w as f32 * scale).round().max(1.) as u32,
-        (h as f32 * scale).round().max(1.) as u32,
-    )
-}
-
-fn clamp_to_area((x, y): (i32, i32), (w, h): (u32, u32), area: Rect) -> (i32, i32) {
-    let (w, h) = (w as i32, h as i32);
-    (
-        x.clamp(area.left, (area.right - w).max(area.left)),
-        y.clamp(area.top, (area.bottom - h).max(area.top)),
-    )
-}
-
-/// Whether the user wants animations, from the accessibility settings.
-fn animations_enabled() -> bool {
-    let mut enabled = 1_i32;
-    // SAFETY: this action writes one BOOL to the pointer.
-    unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0) };
-    enabled != 0
-}
-
-fn size_of_picture(picture: &Pixmap) -> (u32, u32) {
-    (picture.width(), picture.height())
-}
-
-struct Pet {
-    state: PetState,
-    window: LayeredWindow,
-    art: Painter,
-    scale: f32,
-    /// A new window has no picture, so it stays hidden until the first one is ready.
-    painted: bool,
-}
-
-impl Pet {
-    fn rescale(&mut self, logical: (i32, i32), scale: f32) -> io::Result<()> {
-        let size = scaled_size(logical, scale);
-        self.window.resize(size)?;
-        self.art = Painter::new(size.0, size.1);
-        self.scale = scale;
-        self.state.drawn = None;
-        Ok(())
-    }
-}
-
-impl PetWindow for Pet {
-    fn state(&self) -> &PetState {
-        &self.state
-    }
-
-    fn state_mut(&mut self) -> &mut PetState {
-        &mut self.state
-    }
-
-    fn rect(&self) -> Rect {
-        self.window.rect()
-    }
-
-    fn move_to(&mut self, pos: (i32, i32)) {
-        self.window.move_to(pos);
-    }
-
-    fn set_visible(&self, visible: bool) {
-        let command = if visible { SW_SHOWNOACTIVATE } else { SW_HIDE };
-        self.window.show(command);
-    }
-
-    fn set_click_through(&self, on: bool) {
-        self.window.set_click_through(on);
-    }
-
-    fn paint(&mut self, pose: Pose, alpha: u8, settings: &UserSettings) -> io::Result<()> {
-        let id = &self.state.id;
-        self.art
-            .draw(id, &settings.outfit(id), pose, settings.desk_skin);
-        self.window.present(&self.art.pixels, alpha)?;
-        if !self.painted {
-            self.painted = true;
-            self.set_visible(true);
-        }
-        Ok(())
-    }
-}
-
-struct Panel {
-    window: LayeredWindow,
-    ui: UiPanel,
-    visible: bool,
-    hidden_since: Instant,
-}
-
-impl Panel {
-    fn create() -> io::Result<Self> {
-        let ui = UiPanel::new(system_scale());
-        let size = size_of_picture(ui.pixels());
-        let title = "MeowDesk · Settings";
-        Ok(Self {
-            window: LayeredWindow::create(PANEL_CLASS, title, 0, size, (0, 0))?,
-            ui,
-            visible: false,
-            hidden_since: Instant::now(),
-        })
-    }
-
-    fn show(
-        &mut self,
-        pets: &[Pet],
-        cat: usize,
-        area: Rect,
-        engine: &CompanionEngine,
-    ) -> io::Result<()> {
-        let scale = window_scale(pets[cat].window.handle());
-        if (scale - self.ui.dpi()).abs() > 0.01 {
-            self.ui.set_dpi(scale);
-            self.window.resize(size_of_picture(self.ui.pixels()))?;
-        }
-        let others: Vec<_> = pets
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| i != cat)
-            .map(|(_, p)| p.rect())
-            .collect();
-        let (w, h) = size_of_picture(self.ui.pixels());
-        let pos = layout::panel_origin(pets[cat].rect(), area, w as i32, h as i32, &others);
-        self.window.set_pos(pos);
-        self.present(engine)?;
-        self.visible = true;
-        self.window.show(SW_SHOW);
-        // SAFETY: the window is alive. Focus is what lets a click elsewhere close the panel.
-        unsafe { SetForegroundWindow(self.window.handle()) };
-        Ok(())
-    }
-
-    fn present(&mut self, engine: &CompanionEngine) -> io::Result<()> {
-        self.ui.render(&engine.snapshot());
-        self.window.present(self.ui.pixels(), 255)
-    }
-
-    /// Mouse position in panel units.
-    fn local(&self, l: LPARAM) -> (f32, f32) {
-        let x = (l & 0xFFFF) as i16;
-        let y = ((l >> 16) & 0xFFFF) as i16;
-        (f32::from(x) / self.ui.dpi(), f32::from(y) / self.ui.dpi())
-    }
-}
-
-impl PanelWindow for Panel {
-    fn ui_mut(&mut self) -> &mut UiPanel {
-        &mut self.ui
-    }
-
-    fn is_visible(&self) -> bool {
-        self.visible
-    }
-
-    fn hide(&mut self) {
-        if self.visible {
-            self.visible = false;
-            self.hidden_since = Instant::now();
-            self.ui.on_pointer_leave();
-            self.window.show(SW_HIDE);
-        }
-    }
-
-    fn repaint(&mut self, engine: &CompanionEngine) {
-        // Drawing can fail briefly while the display changes. The next repaint retries.
-        let _ = self.present(engine);
-    }
-}
-
-struct Nudge {
-    /// Id of the cat it belongs to.
-    cat: String,
-    window: LayeredWindow,
-    expires_at: Instant,
-}
-
-impl Nudge {
-    fn show(cat: &Pet, area: Rect) -> io::Result<Self> {
-        let picture = render_break_nudge(window_scale(cat.window.handle()));
-        let size = size_of_picture(&picture);
-        let pos = layout::nudge_origin(cat.rect(), area, size.0 as i32, size.1 as i32);
-        let title = "MeowDesk · Break";
-        let mut window = LayeredWindow::create(NUDGE_CLASS, title, WS_EX_NOACTIVATE, size, pos)?;
-        window.present(&picture, 255)?;
-        window.show(SW_SHOWNOACTIVATE);
-        Ok(Self {
-            cat: cat.state.id.clone(),
-            window,
-            expires_at: Instant::now() + NUDGE_TIME,
-        })
-    }
 }
 
 /// A cat being dragged, and where on the cat the cursor grabbed it.

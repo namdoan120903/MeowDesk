@@ -4,7 +4,11 @@ use super::*;
 use crate::domain::{catalog::cats, engine::CompanionEngine, types::ProfileState};
 
 fn ids() -> impl Iterator<Item = String> {
-    cats().iter().map(|cat| cat.id.clone())
+    cats()
+        .iter()
+        .map(|cat| cat.id.clone())
+        .collect::<Vec<_>>()
+        .into_iter()
 }
 
 fn snapshot(active: usize) -> EngineSnapshot {
@@ -436,6 +440,10 @@ fn every_switch_is_visible_and_changes_only_itself() {
             assert_eq!(changed, other == switch, "{switch:?} and {other:?}");
         }
     }
+    let action = click(&mut ui, &HitTarget::OpenModsFolder, &snap);
+    assert_eq!(action, PanelAction::OpenModsFolder);
+    let action = click(&mut ui, &HitTarget::ReloadMods, &snap);
+    assert_eq!(action, PanelAction::ReloadMods);
     let action = click(&mut ui, &HitTarget::ShowUpdates, &snap);
     assert_eq!(action, PanelAction::ShowUpdates);
 }

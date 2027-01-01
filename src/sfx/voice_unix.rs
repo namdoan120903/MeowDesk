@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use meodesk::platform::data_dir;
+use crate::platform::data_dir;
 
 use super::RATE;
 

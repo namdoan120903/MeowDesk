@@ -31,7 +31,16 @@ impl UiPanel {
 
     fn write_week_image(&self, snap: &EngineSnapshot) -> Option<PathBuf> {
         let picture = self.draw_week_image(snap)?;
-        let whose = self.stats_cat.as_deref().map_or("week", cat_name);
+        let raw = self
+            .stats_cat
+            .as_deref()
+            .map_or_else(|| "week".to_string(), cat_name);
+        let whose: String = raw
+            .chars()
+            .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
+            .collect();
+        let whose = whose.trim();
+        let whose = if whose.is_empty() { "cat" } else { whose };
         let dir = platform::pictures_dir()?;
         let path = dir.join(format!("MeowDesk {whose} {}.png", snap.today.date));
         std::fs::create_dir_all(dir).ok()?;

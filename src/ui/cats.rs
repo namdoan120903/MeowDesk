@@ -16,9 +16,10 @@ const SIZES: [(f32, &str); 3] = [(1., "S"), (1.25, "M"), (1.5, "L")];
 impl UiPanel {
     pub(super) fn render_cats(&mut self, snap: &EngineSnapshot) {
         let active = &snap.settings.active_cats;
-        let areas = self.grid(cats().len(), VIEW.y + 2., VIEW.y + VIEW.h - 2., 114.);
+        let all_cats = cats();
+        let areas = self.grid(all_cats.len(), VIEW.y + 2., VIEW.y + VIEW.h - 2., 114.);
         self.canvas.set_clip(Some(VIEW));
-        for (cat, area) in cats().iter().zip(areas) {
+        for (cat, area) in all_cats.iter().zip(areas) {
             if area.intersect(VIEW).is_none() {
                 continue;
             }
@@ -38,10 +39,14 @@ impl UiPanel {
 
             let middle = area.x + area.w * 0.5;
             let ink = if selected { PINK } else { WHITE };
+            let name_style = bold(14., ink);
+            let name = self.canvas.shorten(&cat.name, area.w - 8., name_style);
             self.canvas
-                .text_centered(&cat.name, (middle, area.y + 70.), bold(14., ink));
+                .text_centered(&name, (middle, area.y + 70.), name_style);
+            let tag_style = regular(12., MUTED);
+            let tagline = self.canvas.shorten(&cat.tagline, area.w - 8., tag_style);
             self.canvas
-                .text_centered(&cat.tagline, (middle, area.y + 89.), regular(12., MUTED));
+                .text_centered(&tagline, (middle, area.y + 89.), tag_style);
             if selected {
                 self.check_badge(area);
             }

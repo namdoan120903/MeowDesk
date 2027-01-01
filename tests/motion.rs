@@ -72,7 +72,7 @@ fn replay_canvas_input() {
 }
 #[test]
 fn keys_and_scroll_never_trigger_click_or_change_tongue() {
-    for cat in cats() {
+    for cat in cats().iter() {
         let mut control = Controls::default();
         let mut input = Controls::default();
         let mut m = Motion::new(&cat.id, None, 42, 0);
@@ -290,7 +290,7 @@ fn mochi_tilts_and_comes_back() {
 
 #[test]
 fn less_animation_means_no_sudden_quirks() {
-    for cat in cats() {
+    for cat in cats().iter() {
         let (mut m, mut c) = awake_cat(&cat.id);
         let time = (LATE, LATE + 12_000);
         let poses = run(&mut m, &mut c, time, f32::INFINITY, |_, _, _| {});

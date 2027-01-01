@@ -32,7 +32,7 @@ const PAGES: [(Option<GearSlot>, &str); 5] = [
 
 /// One card: what it is called, and how the cat looks with it.
 struct Choice {
-    name: &'static str,
+    name: String,
     selected: bool,
     outfit: CatOutfit,
     desk: Option<DeskTheme>,
@@ -73,7 +73,7 @@ impl UiPanel {
             self.draw_cat(snap, cat, outfit, Area::new(LEFT, 93., 82., 46.));
             let name = Area::new(104., 98., 140., 36.);
             self.canvas
-                .text_left(cat_name(cat), name, bold(16.5, WHITE));
+                .text_left(&cat_name(cat), name, bold(16.5, WHITE));
         }
 
         let mut random = Area::new(258., 102., 90., 28.);
@@ -149,8 +149,8 @@ impl UiPanel {
     fn gear_choices(&self, snap: &EngineSnapshot, outfit: &CatOutfit) -> Vec<Choice> {
         let desk = snap.settings.desk_skin;
         let Some(slot) = self.gear_slot else {
-            let theme = |(theme, name)| Choice {
-                name,
+            let theme = |(theme, name): (Option<DeskTheme>, &str)| Choice {
+                name: name.to_string(),
                 selected: theme == desk,
                 outfit: outfit.clone(),
                 desk: theme,
@@ -158,9 +158,16 @@ impl UiPanel {
             };
             return THEMES.map(theme).into();
         };
-        let worn = outfit.clone().slot_mut(slot).clone();
-        let items = items_for(slot).map(|item| (Some(item.id.clone()), item.name.as_str()));
-        std::iter::once((None, "None"))
+        let slot_items = items_for(slot);
+        let worn = outfit
+            .clone()
+            .slot_mut(slot)
+            .clone()
+            .filter(|id| slot_items.iter().any(|item| item.id == *id));
+        let items = slot_items
+            .into_iter()
+            .map(|item| (Some(item.id), item.name));
+        std::iter::once((None, "None".to_string()))
             .chain(items)
             .map(|(item, name)| {
                 let mut outfit = outfit.clone();
@@ -203,7 +210,7 @@ impl UiPanel {
             let ink = if choice.selected { PINK } else { WHITE };
             let at = (area.x + area.w * 0.5, area.y + 61.);
             let style = bold(12.5, ink);
-            let name = self.canvas.shorten(choice.name, area.w - 8., style);
+            let name = self.canvas.shorten(&choice.name, area.w - 8., style);
             self.canvas.text_centered(&name, at, style);
             if choice.selected {
                 self.check_badge(area);
@@ -271,7 +278,7 @@ fn random_outfit() -> CatOutfit {
     };
     let mut outfit = CatOutfit::default();
     for (slot, percent) in GearSlot::ALL.into_iter().zip([90, 50, 60, 75]) {
-        let fitting: Vec<_> = items_for(slot).collect();
+        let fitting = items_for(slot);
         if random(100) < percent && !fitting.is_empty() {
             *outfit.slot_mut(slot) = Some(fitting[random(fitting.len())].id.clone());
         }

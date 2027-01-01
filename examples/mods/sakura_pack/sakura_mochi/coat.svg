@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="222" height="124" viewBox="-26 -12 222 124">
+<path fill="#ffe6ef" opacity="1" transform="translate(88 94) translate(-88 -94)" d="M28 43 Q42 30 60 22 Q88 15 116 22 Q134 30 148 43 Q165 63 156 94 H20 Q11 63 28 43 Z"/>
+<defs><clipPath id="c0"><path transform="translate(88 94) translate(-88 -94)" d="M28 43 Q42 30 60 22 Q88 15 116 22 Q134 30 148 43 Q165 63 156 94 H20 Q11 63 28 43 Z"/></clipPath></defs>
+<g clip-path="url(#c0)">
+  <path fill="#ffd0e1" opacity="0.7" d="M18 14 H160 V36 Q124 44 88 41 Q52 44 18 36 Z"/>
+  <path fill="#fff8fb" opacity="0.85" d="M52 72 Q88 60 124 72 Q132 86 126 96 H50 Q44 86 52 72 Z"/>
+  <path fill="#ff9eb8" opacity="0.85" d="M88 26 C84 22 84 17 88 16 C92 17 92 22 88 26 Z"/>
+</g>
+</svg>

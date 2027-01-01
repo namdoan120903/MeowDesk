@@ -1,0 +1,12 @@
+[
+  {
+    "id": "sakura_mochi",
+    "name": "Sakura",
+    "personality": "gentle",
+    "quirk": "tiltHead",
+    "tagline": "Dreamy",
+    "deskSkin": "pink",
+    "base": "bongo_classic",
+    "rosyBlush": true
+  }
+]

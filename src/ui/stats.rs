@@ -154,8 +154,8 @@ impl UiPanel {
             return;
         }
         let name = cat_name(self.stats_cat.as_deref().unwrap_or_default());
-        self.canvas.text(name, (x, y), style);
-        let after = x + self.canvas.measure(name, style) + 6.;
+        self.canvas.text(&name, (x, y), style);
+        let after = x + self.canvas.measure(&name, style) + 6.;
         let style = bold(12.5, PINK);
         let level = format!("Lv {}", progress.level);
         self.canvas.text(&level, (after, y), style);

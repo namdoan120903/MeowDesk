@@ -166,6 +166,28 @@ pub fn reveal_file(path: &std::path::Path) {
         .spawn();
 }
 
+/// Opens a folder in Explorer.
+pub fn open_folder(path: &std::path::Path) {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::{
+        core::w,
+        Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
+    };
+    let target: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let (none, no_window) = (core::ptr::null(), core::ptr::null_mut());
+    // SAFETY: both strings end with a null and outlive the call.
+    unsafe {
+        ShellExecuteW(
+            no_window,
+            w!("explore"),
+            target.as_ptr(),
+            none,
+            none,
+            SW_SHOWNORMAL,
+        )
+    };
+}
+
 /// The user's Pictures folder, even when it was moved or is synced by OneDrive.
 pub fn pictures_dir() -> Option<std::path::PathBuf> {
     use std::os::windows::ffi::OsStringExt;

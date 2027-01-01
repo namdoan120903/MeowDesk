@@ -1,0 +1,13 @@
+[
+  {
+    "id": "sakura_blossom",
+    "name": "Sakura",
+    "slot": "hat",
+    "motion": "sway"
+  },
+  {
+    "id": "dango",
+    "name": "Dango",
+    "slot": "prop"
+  }
+]

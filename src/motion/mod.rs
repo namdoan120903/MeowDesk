@@ -127,7 +127,9 @@ pub struct Motion {
 impl Motion {
     pub fn new(cat: &str, hat: Option<&str>, seed: u64, now: u64) -> Self {
         let known = find_cat(cat);
-        let personality = known.map_or_else(Personality::default, |c| c.personality);
+        let personality = known
+            .as_ref()
+            .map_or_else(Personality::default, |c| c.personality);
         let profile = &PROFILES[&personality];
         let mut rng = Rng(seed);
         let habits = Habits::new(profile, now, &mut rng);

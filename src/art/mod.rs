@@ -9,7 +9,10 @@ use layers::{Layers, Placement};
 pub use pose::{Face, Pose};
 use resvg::tiny_skia::{Color, Pixmap, PixmapPaint, Transform};
 
-use crate::domain::{catalog::DeskTheme, types::CatOutfit};
+use crate::domain::{
+    catalog::{find_cat, DeskTheme},
+    types::CatOutfit,
+};
 
 /// The size of every drawing, in art units.
 pub const ART_W: f32 = 222.;
@@ -20,12 +23,6 @@ const EFFECT_CENTER: (f32, f32) = (114., 24.);
 /// Fainter layers than this are left out.
 const INVISIBLE: f32 = 0.02;
 
-/// This cat blushes only when it is happy.
-const SHY_CAT: &str = "smudge_table";
-/// This cat's head is lower, and so is its hat.
-const LOW_HAT_CAT: &str = "loaf_bread";
-/// This cat blushes more deeply when it is happy.
-const ROSY_CAT: &str = "scottish_fold";
 /// The point on the desk that the body leans and stretches around.
 const BODY_PIVOT: (f32, f32) = (114., 106.);
 
@@ -60,6 +57,9 @@ impl Painter {
 
     /// Draws a frame into `pixels`. Without a chosen desk the cat has its own.
     pub fn draw(&mut self, cat: &str, gear: &CatOutfit, pose: Pose, desk: Option<DeskTheme>) {
+        if self.layers.sync_mods() {
+            self.background = None;
+        }
         let desk = DeskTheme::for_cat(cat, desk);
         self.draw_background(cat, gear, pose, desk);
         self.draw_hands(cat, pose, desk);
@@ -80,6 +80,19 @@ impl Painter {
 
     fn layer(&mut self, id: &str, transform: Transform, opacity: f32) {
         self.layers.draw(&mut self.pixels, id, transform, opacity);
+    }
+
+    /// Draws one part of a cat, falling back to the cat's `base` when a mod overrides only a
+    /// subset of layers.
+    fn cat_layer(&mut self, cat: &str, part: &str, transform: Transform, opacity: f32) {
+        let id = format!("{cat}/{part}");
+        if self.layers.has(&id) {
+            self.layer(&id, transform, opacity);
+            return;
+        }
+        if let Some(base) = find_cat(cat).and_then(|c| c.base) {
+            self.layer(&format!("{base}/{part}"), transform, opacity);
+        }
     }
 
     fn draw_background(&mut self, cat: &str, gear: &CatOutfit, pose: Pose, desk: DeskTheme) {
@@ -160,8 +173,7 @@ impl Painter {
         } else {
             Transform::identity()
         };
-        let eyes = format!("{cat}/{}", pose.face.layer());
-        self.layer(&eyes, body.pre_concat(look), 1.);
+        self.cat_layer(cat, pose.face.layer(), body.pre_concat(look), 1.);
         let (paint, identity) = (PixmapPaint::default(), Transform::identity());
         self.pixels
             .draw_pixmap(0, 0, bg.over.as_ref(), &paint, identity, None);
@@ -182,7 +194,7 @@ impl Painter {
             angle: pose.tilt,
             ..Default::default()
         });
-        self.layer(&format!("{cat}/tail"), lean.pre_concat(tail), 1.);
+        self.cat_layer(cat, "tail", lean.pre_concat(tail), 1.);
         let [left, right] = [(70., pose.ears[0]), (158., pose.ears[1])].map(|(x, angle)| {
             body.pre_concat(self.layers.place(Placement {
                 pivot: (x, 45.),
@@ -198,10 +210,11 @@ impl Painter {
             ("ear_top_r", right),
             ("outline", body),
         ] {
-            self.layer(&format!("{cat}/{part}"), transform, 1.);
+            self.cat_layer(cat, part, transform, 1.);
         }
+        let info = find_cat(cat);
         if let Some(hat) = &gear.hat {
-            let lower = if cat == LOW_HAT_CAT { 3. } else { 0. };
+            let lower = info.as_ref().map_or(0., |c| c.hat_offset_y);
             let size = 1. + pose.hat_scale;
             let place = self.layers.place(Placement {
                 pivot: (114., 30.),
@@ -211,14 +224,16 @@ impl Painter {
             });
             self.layer(&format!("hat/{hat}"), body.pre_concat(place), 1.);
         }
-        let blush = if cat == SHY_CAT { pose.blush } else { 1. };
+        let shy = info.as_ref().is_some_and(|c| c.shy_blush);
+        let rosy = info.as_ref().is_some_and(|c| c.rosy_blush);
+        let blush = if shy { pose.blush } else { 1. };
         if blush > 0.01 {
-            self.layer(&format!("{cat}/blush"), body, blush);
+            self.cat_layer(cat, "blush", body, blush);
         }
-        if cat == ROSY_CAT && pose.blush > INVISIBLE {
-            self.layer(&format!("{cat}/blush"), body, pose.blush);
+        if rosy && pose.blush > INVISIBLE {
+            self.cat_layer(cat, "blush", body, pose.blush);
         }
-        self.layer(&format!("{cat}/whiskers"), body, 1.);
+        self.cat_layer(cat, "whiskers", body, 1.);
     }
 
     fn draw_over_eyes(
@@ -262,14 +277,14 @@ impl Painter {
                 scale: (width + (1. - width) * open, height + (1. - height) * open),
                 ..Default::default()
             });
-            self.layer(&format!("{cat}/{part}"), body.pre_concat(place), opacity);
+            self.cat_layer(cat, part, body.pre_concat(place), opacity);
         }
         let smile = if pose.yawn > 0.2 {
             (1. - pose.yawn).max(0.25)
         } else {
             1.
         };
-        self.layer(&format!("{cat}/smile"), body, smile);
+        self.cat_layer(cat, "smile", body, smile);
     }
 
     /// The keys, the mouse, the Xbox gamepad (when active or swapping) and the paws on them.
@@ -384,7 +399,7 @@ impl Painter {
                 angle,
                 scale: (scale, scale * (1. + pose.squish[side])),
             });
-            self.layer(&format!("{cat}/{paw}"), place, 1.);
+            self.cat_layer(cat, paw, place, 1.);
         }
     }
 
@@ -455,7 +470,7 @@ mod tests {
             let found = layers::ART.binary_search_by_key(&id.as_str(), |art| art.0);
             assert!(found.is_ok(), "{id}.svg is missing");
         };
-        for cat in cats() {
+        for cat in cats().iter() {
             for part in [
                 "blush",
                 "closed",
@@ -481,7 +496,7 @@ mod tests {
                 has(format!("{}/{part}", cat.id));
             }
         }
-        for item in items() {
+        for item in items().iter() {
             has(format!("{}/{}", item.slot.folder(), item.id));
         }
         for desk in DeskTheme::ALL {
@@ -540,7 +555,7 @@ mod tests {
 
     #[test]
     fn pressed_keys_are_visible_on_every_cat() {
-        for cat in cats() {
+        for cat in cats().iter() {
             let mut painter = Painter::new(333, 186);
             painter.draw(&cat.id, &CatOutfit::default(), Pose::default(), None);
             assert_eq!(painter.pixels.pixels()[0].alpha(), 0);

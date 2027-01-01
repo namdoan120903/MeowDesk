@@ -64,6 +64,10 @@ pub enum PanelAction {
     ShareWeek,
     /// Open the page with the newest version.
     ShowUpdates,
+    /// Create (if needed) and open the user mods folder.
+    OpenModsFolder,
+    /// Reload user mods from disk without restarting.
+    ReloadMods,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +112,8 @@ enum HitTarget {
     Volume(Volume),
     Switch(Switch),
     ShowUpdates,
+    OpenModsFolder,
+    ReloadMods,
 }
 
 pub struct UiPanel {
@@ -326,6 +332,8 @@ impl UiPanel {
 
             HitTarget::Switch(switch) => return update(&|s| switch.flip(s)),
             HitTarget::ShowUpdates => return PanelAction::ShowUpdates,
+            HitTarget::OpenModsFolder => return PanelAction::OpenModsFolder,
+            HitTarget::ReloadMods => return PanelAction::ReloadMods,
         }
         PanelAction::None
     }
@@ -552,8 +560,8 @@ fn glide_to(from: f32, to: f32, dt: f32, close: f32) -> f32 {
     }
 }
 
-fn cat_name(id: &str) -> &'static str {
-    find_cat(id).map_or("my cat", |cat| &cat.name)
+fn cat_name(id: &str) -> String {
+    find_cat(id).map_or_else(|| "my cat".to_string(), |cat| cat.name)
 }
 
 #[cfg(test)]

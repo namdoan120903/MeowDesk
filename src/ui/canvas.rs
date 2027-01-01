@@ -106,6 +106,7 @@ pub struct Canvas {
     bold: Font,
     icons: HashMap<(Icon, Rgb, u32, u32), Pixmap>,
     cats: HashMap<String, Pixmap>,
+    mod_generation: u64,
     /// The key is the text of the picture, which is part of the program, and its size.
     scenes: HashMap<(*const u8, u32, u32), Pixmap>,
 }
@@ -130,6 +131,7 @@ impl Canvas {
             bold: load_font(include_bytes!("../../assets/fonts/Fredoka-Bold.ttf")),
             icons: HashMap::new(),
             cats: HashMap::new(),
+            mod_generation: crate::mods::generation(),
             scenes: HashMap::new(),
         }
     }
@@ -261,6 +263,11 @@ impl Canvas {
     }
 
     pub fn faded_cat(&mut self, portrait: Portrait, area: Area, opacity: f32) {
+        let current = crate::mods::generation();
+        if self.mod_generation != current {
+            self.cats.clear();
+            self.mod_generation = current;
+        }
         let Portrait {
             cat,
             outfit,

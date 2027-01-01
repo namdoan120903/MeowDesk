@@ -52,10 +52,13 @@ pub(super) struct Layers {
     height: u32,
     /// Pixels in one art unit.
     scale: f32,
-    sprites: HashMap<String, Sprite>,
+    /// Cached sprites, or `None` when a drawing is missing or empty, so lookups never re-parse.
+    sprites: HashMap<String, Option<Sprite>>,
     /// Rasterized moving layers, keyed by art index and subpixel offset.
     phases: HashMap<(usize, i32, i32), Pixmap>,
     phase_bytes: usize,
+    /// Generation of `crate::mods` when the current cache was populated.
+    mod_generation: u64,
 }
 
 impl Layers {
@@ -67,7 +70,21 @@ impl Layers {
             sprites: HashMap::new(),
             phases: HashMap::new(),
             phase_bytes: 0,
+            mod_generation: crate::mods::generation(),
         }
+    }
+
+    /// Drops cached sprites and subpixel phases if user mods were reloaded.
+    pub fn sync_mods(&mut self) -> bool {
+        let current = crate::mods::generation();
+        if self.mod_generation == current {
+            return false;
+        }
+        self.sprites.clear();
+        self.phases.clear();
+        self.phase_bytes = 0;
+        self.mod_generation = current;
+        true
     }
 
     /// The top left corner of the art. It stands in the middle, at the bottom.
@@ -108,21 +125,21 @@ impl Layers {
     /// this version does not have.
     pub fn draw(&mut self, target: &mut Pixmap, id: &str, transform: Transform, opacity: f32) {
         if !self.sprites.contains_key(id) {
-            let Some(sprite) = self.rasterize(id) else {
-                return;
-            };
+            let sprite = self.rasterize(id);
             if self.sprites.len() >= MAX_SPRITES {
                 self.sprites.clear();
             }
             self.sprites.insert(id.into(), sprite);
         }
+        let Some(sprite) = self.sprites[id].as_ref() else {
+            return;
+        };
         // tiny-skia moves pictures by whole pixels only, unless it blurs them.
         let is_fractional = transform.tx.fract() != 0. || transform.ty.fract() != 0.;
         if opacity == 1. && transform.is_translate() && is_fractional {
             self.draw_between_pixels(target, id, transform);
             return;
         }
-        let sprite = &self.sprites[id];
         let paint = PixmapPaint {
             opacity,
             quality: if transform.is_identity() {
@@ -139,7 +156,9 @@ impl Layers {
     /// Rasterizes the original paths at their fractional offset, and reuses the result.
     fn draw_between_pixels(&mut self, target: &mut Pixmap, id: &str, transform: Transform) {
         let (origin_x, origin_y) = self.origin();
-        let sprite = &self.sprites[id];
+        let Some(sprite) = self.sprites[id].as_ref() else {
+            return;
+        };
         let steps = |offset: f32| (offset * PHASES as f32).round() as i32;
         let (x, y) = (steps(transform.tx), steps(transform.ty));
         let (phase_x, phase_y) = (x.rem_euclid(PHASES), y.rem_euclid(PHASES));
@@ -174,11 +193,23 @@ impl Layers {
         );
     }
 
+    /// Whether an embedded or mod drawing exists for `id`.
+    pub fn has(&self, id: &str) -> bool {
+        self.sprites
+            .get(id)
+            .map_or_else(|| has_art(id), Option::is_some)
+    }
+
     /// Returns `None` when there is no such drawing, or when nothing of it is visible.
     fn rasterize(&self, id: &str) -> Option<Sprite> {
-        let index = ART.binary_search_by_key(&id, |art| art.0).ok()?;
-        let tree = Tree::from_str(ART[index].1, &Default::default())
-            .expect("the embedded drawings are valid");
+        let mods = crate::mods::registry();
+        let (index, svg) = if let Some((custom_index, svg)) = mods.art(id) {
+            (ART.len() + custom_index, svg)
+        } else {
+            let index = ART.binary_search_by_key(&id, |art| art.0).ok()?;
+            (index, ART[index].1)
+        };
+        let tree = Tree::from_str(svg, &Default::default()).ok()?;
         let mut full = Pixmap::new(self.width, self.height).expect("a window is never empty");
         let (x, y) = self.origin();
         let at = Transform::from_row(self.scale, 0., 0., self.scale, x, y);
@@ -193,6 +224,12 @@ impl Layers {
             tree,
         })
     }
+}
+
+/// Checks whether an SVG exists in user mods or embedded assets.
+fn has_art(id: &str) -> bool {
+    crate::mods::registry().art(id).is_some()
+        || ART.binary_search_by_key(&id, |art| art.0).is_ok()
 }
 
 /// The visible part with a margin of one pixel, or `None` when the picture is empty.

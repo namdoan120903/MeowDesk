@@ -103,13 +103,29 @@ impl UiPanel {
         let y = TOP + Switch::ALL.len() as f32 * ROW - self.scroll;
         if Area::new(LEFT, y, WIDTH, FOOTER).intersect(VIEW).is_some() {
             self.canvas.rect(Area::new(LEFT, y, WIDTH, 1.), RULE);
-            let version = concat!("Version ", env!("CARGO_PKG_VERSION"));
-            let line = Area::new(20., y + 6., 130., 28.);
+            let version = concat!("v", env!("CARGO_PKG_VERSION"));
+            let line = Area::new(18., y + 6., 52., 28.);
             self.canvas.text_left(version, line, regular(12., MUTED));
-            let button = Area::new(202., y + 6., 138., 28.);
+
+            let mod_count = crate::mods::registry().mods().len();
+            let mods_label = if mod_count == 0 {
+                "Mods".to_string()
+            } else {
+                format!("Mods ({mod_count})")
+            };
+            let mods_btn = Area::new(72., y + 6., 70., 28.);
+            self.button(mods_btn, 14., [TILE, TILE_HOVER], HitTarget::OpenModsFolder);
+            self.canvas
+                .label(&mods_label, mods_btn, bold(12., WHITE));
+
+            let reload_btn = Area::new(146., y + 6., 54., 28.);
+            self.button(reload_btn, 14., [TILE, TILE_HOVER], HitTarget::ReloadMods);
+            self.canvas.label("Reload", reload_btn, bold(12., WHITE));
+
+            let button = Area::new(204., y + 6., 136., 28.);
             self.button(button, 14., [TILE, TILE_HOVER], HitTarget::ShowUpdates);
             self.canvas
-                .label("Check for updates", button, bold(12.5, WHITE));
+                .label("Check for updates", button, bold(12., WHITE));
         }
         self.canvas.set_clip(None);
         self.scroll_mark(TOP, BOTTOM);

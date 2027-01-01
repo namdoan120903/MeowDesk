@@ -12,7 +12,7 @@ use std::{
     thread,
 };
 
-use meodesk::platform::data_dir;
+use crate::platform::data_dir;
 
 use super::{
     mixer::{mix_all, stop_voice, ActiveVoice, Source, CHUNK_FRAMES, MAX_SILENCE_SECS},

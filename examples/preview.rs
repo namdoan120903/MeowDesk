@@ -604,13 +604,18 @@ fn render_quirks(bold: &Font, regular: &Font) {
             let y = (i / COLS) as f32 * CELL.1;
             painter.draw(cat, &CatOutfit::default(), pose, None);
             paste(&mut pm, &painter.pixels, x + 9., y + 10.);
-            let name = &cats().iter().find(|c| c.id == *cat).unwrap().name;
+            let name = cats()
+                .iter()
+                .find(|c| c.id == *cat)
+                .unwrap()
+                .name
+                .clone();
             let left = |font, text, px| x + (CELL.0 - measure(font, text, px)) * 0.5;
             draw_text(
                 &mut pm,
                 bold,
-                name,
-                left(bold, name, 17.),
+                &name,
+                left(bold, &name, 17.),
                 y + 138.,
                 17.,
                 PINK,
@@ -740,8 +745,10 @@ fn render_reference() {
     sheet.save_png("target/reference.png").unwrap();
 
     // Every cat, then every piece of gear on the first cat.
-    let plain = cats().iter().map(|c| (c.id.as_str(), CatOutfit::default()));
-    let geared = items().iter().map(|item| {
+    let all_cats = cats();
+    let all_items = items();
+    let plain = all_cats.iter().map(|c| (c.id.as_str(), CatOutfit::default()));
+    let geared = all_items.iter().map(|item| {
         let mut gear = CatOutfit::default();
         let slot = match item.slot {
             GearSlot::Hat => &mut gear.hat,

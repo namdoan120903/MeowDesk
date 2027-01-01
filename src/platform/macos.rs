@@ -132,6 +132,11 @@ pub fn reveal_file(path: &std::path::Path) {
     let _ = Command::new("open").arg("-R").arg(path).spawn();
 }
 
+/// Opens a folder in Finder.
+pub fn open_folder(path: &std::path::Path) {
+    let _ = Command::new("open").arg(path).spawn();
+}
+
 /// Finds the screen that shows a full-screen app. It never reads names or titles.
 /// macOS reports only the app in front, so the cats return when another app gets focus.
 #[derive(Default)]
