@@ -98,8 +98,8 @@ impl Quirks {
         }
         let may_go_on = calm
             && match quirk {
-                Quirk::PokeMouse => idle >= BORED_MS,
-                Quirk::Stalk => !controls.typing(),
+                Quirk::PokeMouse => !controls.gamepad_mode && idle >= BORED_MS,
+                Quirk::Stalk => !controls.gamepad_mode && !controls.typing(),
                 _ => true,
             };
         if self.started.is_some_and(|at| now >= at + length) || !may_go_on {

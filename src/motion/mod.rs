@@ -467,10 +467,12 @@ impl Motion {
         }
         let (x, y) = if now < self.greet_until && view.buddy != 0 {
             (f32::from(view.buddy) * 1.5, 0.)
-        } else if controls.gamepad_mode
-            && (controls.stick[0].abs() > 0.1 || controls.stick[1].abs() > 0.1)
-        {
-            (controls.stick[0] * 1.6, controls.stick[1] * 0.9)
+        } else if controls.gamepad_mode {
+            if controls.stick[0].abs() > 0.1 || controls.stick[1].abs() > 0.1 {
+                (controls.stick[0] * 1.6, controls.stick[1] * 0.9)
+            } else {
+                (0., 0.)
+            }
         } else if view.follow {
             let (x, y) = eye_offset(controls.cursor, view.place);
             (f32::from(x) * 0.6, f32::from(y) * 0.4)

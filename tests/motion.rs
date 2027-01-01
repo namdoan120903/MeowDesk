@@ -551,3 +551,71 @@ fn a_fish_on_the_desk_lies_still_until_it_is_picked_up() {
     m.step(&c, LATE + 6_000, 0.016, view());
     assert!(m.animating);
 }
+
+#[test]
+fn gamepad_gaze_stays_on_controller_when_stick_is_released() {
+    use meodesk::platform::GamepadState;
+
+    let (mut m, mut c) = awake_cat("bongo_classic");
+    let screen = Rect::new(0, 0, 1000, 600);
+    // Park the mouse cursor far to the left so cursor-following would pull the eyes left.
+    c.pointer((0, 0), screen, LATE);
+    let before = *run(&mut m, &mut c, (LATE, LATE + 600), 0.016, |_, _, _| {})
+        .last()
+        .unwrap();
+    assert!(before.look < -0.5, "expected cursor look left, got {}", before.look);
+
+    // Tilt the gamepad stick right -> eyes look right.
+    let gp_start = LATE + 600;
+    let tilted = *run(
+        &mut m,
+        &mut c,
+        (gp_start, gp_start + 500),
+        0.016,
+        |_, c, now| {
+            c.gamepad(
+                GamepadState {
+                    stick: [0.9, 0.],
+                    active: true,
+                    connected: true,
+                    revision: 1,
+                    ..Default::default()
+                },
+                now,
+            );
+        },
+    )
+    .last()
+    .unwrap();
+    assert!(tilted.look > 0.5, "expected stick look right, got {}", tilted.look);
+
+    // Release the stick while still holding the gamepad -> eyes center on the gamepad instead
+    // of snapping back toward the mouse cursor on the left.
+    let release = gp_start + 500;
+    let centered = *run(
+        &mut m,
+        &mut c,
+        (release, release + 800),
+        0.016,
+        |_, c, now| {
+            c.gamepad(
+                GamepadState {
+                    stick: [0., 0.],
+                    active: false,
+                    connected: true,
+                    revision: 2,
+                    ..Default::default()
+                },
+                now,
+            );
+        },
+    )
+    .last()
+    .unwrap();
+    assert!(
+        centered.look.abs() < 0.1 && centered.look_y.abs() < 0.1,
+        "eyes should stay centered on gamepad when stick is released, got ({}, {})",
+        centered.look,
+        centered.look_y
+    );
+}
