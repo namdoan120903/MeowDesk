@@ -115,8 +115,7 @@ impl UiPanel {
             };
             let mods_btn = Area::new(72., y + 6., 70., 28.);
             self.button(mods_btn, 14., [TILE, TILE_HOVER], HitTarget::OpenModsFolder);
-            self.canvas
-                .label(&mods_label, mods_btn, bold(12., WHITE));
+            self.canvas.label(&mods_label, mods_btn, bold(12., WHITE));
 
             let reload_btn = Area::new(146., y + 6., 54., 28.);
             self.button(reload_btn, 14., [TILE, TILE_HOVER], HitTarget::ReloadMods);

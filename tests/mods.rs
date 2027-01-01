@@ -74,10 +74,18 @@ fn sakura_example_mod_loads_into_catalog_and_renders() {
         .iter()
         .filter(|p| p.alpha() > 0)
         .count();
-    assert!(visible_pixels > 5000, "sakura_mochi rendered too few pixels: {visible_pixels}");
+    assert!(
+        visible_pixels > 5000,
+        "sakura_mochi rendered too few pixels: {visible_pixels}"
+    );
 
     let mut mochi_painter = Painter::new(222, 124);
-    mochi_painter.draw("bongo_classic", &CatOutfit::default(), Pose::default(), Some(DeskTheme::Pink));
+    mochi_painter.draw(
+        "bongo_classic",
+        &CatOutfit::default(),
+        Pose::default(),
+        Some(DeskTheme::Pink),
+    );
     let diff = sakura_painter
         .pixels
         .data()
@@ -85,7 +93,10 @@ fn sakura_example_mod_loads_into_catalog_and_renders() {
         .zip(mochi_painter.pixels.data())
         .filter(|(a, b)| a != b)
         .count();
-    assert!(diff > 1000, "sakura_mochi with custom gear should visibly differ from bongo_classic");
+    assert!(
+        diff > 1000,
+        "sakura_mochi with custom gear should visibly differ from bongo_classic"
+    );
 
     // Also render the UI panel with Sakura active to ensure UI handles custom cats cleanly.
     let mut profile = ProfileState::default();

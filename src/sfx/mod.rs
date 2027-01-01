@@ -210,7 +210,9 @@ fn render_wav_safe(wav: &[u8], gain: f32, speed: f32) -> Option<Vec<i16>> {
     }
 
     const MAX_MEOW_SAMPLES: usize = RATE as usize * 10;
-    if !matches!(channels, 1 | 2) || bits_per_sample != 16 || !(8_000..=192_000).contains(&sample_rate)
+    if !matches!(channels, 1 | 2)
+        || bits_per_sample != 16
+        || !(8_000..=192_000).contains(&sample_rate)
     {
         return None;
     }
@@ -524,7 +526,11 @@ mod tests {
             }
         }
         for cat in cats().iter() {
-            let level = loudness(render(&samples(embedded_meow(&cat.id).unwrap()), MEOW_GAIN, 1.));
+            let level = loudness(render(
+                &samples(embedded_meow(&cat.id).unwrap()),
+                MEOW_GAIN,
+                1.,
+            ));
             assert!((0.07..0.13).contains(&level), "{}: {level}", cat.name);
         }
     }

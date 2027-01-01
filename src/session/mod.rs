@@ -28,10 +28,8 @@ use meodesk::{
     ui::{PanelAction, UiPanel},
 };
 
+use self::types::{all_away, is_present, lead, refresh_auto_start, tick_time, today, KeyBurst};
 pub use self::types::{Activity, Held, PanelWindow, PetState, PetWindow, SaveHealth, Tick};
-use self::types::{
-    all_away, is_present, lead, refresh_auto_start, tick_time, today, KeyBurst,
-};
 use crate::tray_menu::TrayCommand;
 
 /// The size of a cat window at the smallest size setting, in logical pixels.

@@ -201,13 +201,7 @@ impl Panel {
         Rect::new(x, y, x + PANEL_LOGICAL_W as i32, y + PANEL_LOGICAL_H as i32)
     }
 
-    pub(super) fn show(
-        &mut self,
-        pets: &[Pet],
-        cat: usize,
-        area: Rect,
-        engine: &CompanionEngine,
-    ) {
+    pub(super) fn show(&mut self, pets: &[Pet], cat: usize, area: Rect, engine: &CompanionEngine) {
         let others: Vec<_> = pets
             .iter()
             .enumerate()

@@ -563,7 +563,11 @@ fn gamepad_gaze_stays_on_controller_when_stick_is_released() {
     let before = *run(&mut m, &mut c, (LATE, LATE + 600), 0.016, |_, _, _| {})
         .last()
         .unwrap();
-    assert!(before.look < -0.5, "expected cursor look left, got {}", before.look);
+    assert!(
+        before.look < -0.5,
+        "expected cursor look left, got {}",
+        before.look
+    );
 
     // Tilt the gamepad stick right -> eyes look right.
     let gp_start = LATE + 600;
@@ -587,7 +591,11 @@ fn gamepad_gaze_stays_on_controller_when_stick_is_released() {
     )
     .last()
     .unwrap();
-    assert!(tilted.look > 0.5, "expected stick look right, got {}", tilted.look);
+    assert!(
+        tilted.look > 0.5,
+        "expected stick look right, got {}",
+        tilted.look
+    );
 
     // Release the stick while still holding the gamepad -> eyes center on the gamepad instead
     // of snapping back toward the mouse cursor on the left.

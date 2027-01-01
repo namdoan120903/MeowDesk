@@ -225,7 +225,9 @@ impl ModRegistry {
         let mut loaded_packs = 0;
         for (folder, path) in subdirs {
             if loaded_packs >= MAX_PACKS {
-                warnings.push(format!("skipped mod pack '{folder}': limit of {MAX_PACKS} reached"));
+                warnings.push(format!(
+                    "skipped mod pack '{folder}': limit of {MAX_PACKS} reached"
+                ));
                 break;
             }
             if RESERVED_ASSET_DIRS.contains(&folder.as_str()) {
@@ -531,7 +533,9 @@ fn load_pack_contents(
                     art_map.insert(format!("{folder}/{stem}"), svg);
                     art_count += 1;
                 }
-                Err(_) => warnings.push(format!("skipped non-UTF-8 SVG {}", rel_label(root, &path))),
+                Err(_) => {
+                    warnings.push(format!("skipped non-UTF-8 SVG {}", rel_label(root, &path)))
+                }
             }
         }
     }

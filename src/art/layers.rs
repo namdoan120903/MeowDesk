@@ -228,8 +228,7 @@ impl Layers {
 
 /// Checks whether an SVG exists in user mods or embedded assets.
 fn has_art(id: &str) -> bool {
-    crate::mods::registry().art(id).is_some()
-        || ART.binary_search_by_key(&id, |art| art.0).is_ok()
+    crate::mods::registry().art(id).is_some() || ART.binary_search_by_key(&id, |art| art.0).is_ok()
 }
 
 /// The visible part with a margin of one pixel, or `None` when the picture is empty.
